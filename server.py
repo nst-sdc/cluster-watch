@@ -3702,6 +3702,8 @@ class Handler(BaseHTTPRequestHandler):
                     out = dict(WORK.overview(who), email=who, person=AUTH.name_of(who))
                 except PermissionError:   # linked to projects but not signed up yet: there is still something to show
                     out = {"apps": [], "namespace": "", "email": who, "person": "", "not_signed_up": True}
+                if not out.get("namespace"):   # no namespace here yet: they have not signed up on this cluster
+                    out["not_signed_up"] = True
                 out["buckets"] = WORK.buckets_of(who)
             except Exception as e:
                 print("admin work view failed: %s: %s" % (type(e).__name__, e), flush=True)

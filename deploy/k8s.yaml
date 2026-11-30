@@ -137,8 +137,8 @@ spec:
           readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10, failureThreshold: 6}
           livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 120, periodSeconds: 30, failureThreshold: 4}
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {cpu: 500m, memory: 256Mi}
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 1Gi}     # room for a large cluster; 256Mi was too little on 1 Dec 2026
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           volumeMounts:
             - {name: data, mountPath: /data}

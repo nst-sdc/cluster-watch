@@ -59,8 +59,9 @@ def main():
     running = (dep["spec"]["template"]["metadata"].get("annotations") or {}).get("cluster-watch/commit", "")
     if sha == running:
         return print("up to date at %s" % sha[:9])
-    if sha == notes.get("cluster-watch/bad-commit"):
-        return print("%s failed before and was put back; waiting for a newer commit" % sha[:9])
+    if sha == notes.get("cluster-watch/bad-commit") and time.time() - float(notes.get("cluster-watch/bad-commit-at") or 0) < 3600:
+        # tried again after an hour: the failure may have been the cluster's (a machine in trouble), not the code's
+        return print("%s failed before and was put back; trying it again in an hour, or sooner if a newer commit arrives" % sha[:9])
     root = tar.getnames()[0].split("/")[0]
     new = {key: tar.extractfile("%s/%s" % (root, path)).read().decode() for key, path in FILES.items()}
     old = kube("GET", CM).get("data") or {}
@@ -73,13 +74,13 @@ def main():
     try:
         py_compile.compile(f.name, doraise=True)
     except py_compile.PyCompileError as e:
-        kube("PATCH", DEP, {"metadata": {"annotations": {"cluster-watch/bad-commit": sha}}}, MERGE)
+        kube("PATCH", DEP, {"metadata": {"annotations": {"cluster-watch/bad-commit": sha, "cluster-watch/bad-commit-at": str(int(time.time()))}}}, MERGE)
         return print("NOT deployed: %s does not compile: %s" % (sha[:9], str(e)[:300]))
     print("deploying %s (was %s)" % (sha[:9], running[:9] or "set by hand"))
     if roll(new, sha, {"cluster-watch/deployed-at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}):
         return print("deployed %s" % sha[:9])
     print("the dashboard did not come back healthy on %s: putting the previous code back" % sha[:9])
-    ok = roll(old, running or "previous", {"cluster-watch/bad-commit": sha})
+    ok = roll(old, running or "previous", {"cluster-watch/bad-commit": sha, "cluster-watch/bad-commit-at": str(int(time.time()))})
     print("previous code is back and healthy" if ok else "PREVIOUS CODE DID NOT COME BACK EITHER: look at the dashboard pod now")
     sys.exit(1)
 

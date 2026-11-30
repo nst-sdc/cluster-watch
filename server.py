@@ -450,7 +450,10 @@ class Collector:
     def collect(self):
         now = time.time()
         ns_items = kube_get("/api/v1/namespaces")["items"]
-        pods = kube_get("/api/v1/pods")["items"]
+        # Ended-with-an-error pods are read separately and capped: a machine in trouble can leave thousands of evicted
+        # copies of one pod behind, and reading them all at once is what took this dashboard down on 1 Dec 2026.
+        pods = kube_get("/api/v1/pods?fieldSelector=status.phase%21%3DFailed")["items"]
+        pods += kube_get("/api/v1/pods?fieldSelector=status.phase%3DFailed&limit=300")["items"]
         nodes = kube_get("/api/v1/nodes")["items"]
         quotas = kube_get("/api/v1/resourcequotas")["items"]
         pod_metrics = kube_get("/apis/metrics.k8s.io/v1beta1/pods")["items"]

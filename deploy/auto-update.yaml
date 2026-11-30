@@ -42,7 +42,7 @@ spec:
               image: python:3.12-alpine
               command: ["python", "-u", "/updater/auto_update.py"]
               env:
-                - {name: REPO, value: "saiudayagiri/cluster-watch"}
+                - {name: REPO, value: "nst-sdc/cluster-watch"}
                 - {name: BRANCH, value: "main"}
               resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
               volumeMounts: [{name: updater, mountPath: /updater}]

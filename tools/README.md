@@ -9,4 +9,4 @@ Two small programs for checking that a cluster holds up under real load. Each pr
 
 Start them from the dashboard as ordinary jobs, for example with this command in a `python:3.12-slim` job:
 
-    python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/saiudayagiri/cluster-watch/main/tools/cpuburn.py','/tmp/b.py')" && python /tmp/b.py 8 4
+    python -c "import urllib.request as u; u.urlretrieve('https://raw.githubusercontent.com/nst-sdc/cluster-watch/main/tools/cpuburn.py','/tmp/b.py')" && python /tmp/b.py 8 4

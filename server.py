@@ -2740,6 +2740,43 @@ class Workspace:
             db.execute("INSERT OR IGNORE INTO spaces VALUES(?,?,?,?)", (email, ns, by, int(time.time())))
         db.close()
 
+    def settle(self, email, by, ip=""):
+        """Give this person the running of every project an admin has linked to their address. Safe to repeat. Does
+        nothing until they have signed up; it is called again when they do, so a project can be linked in advance."""
+        db = AUTH._open()
+        mine = {r[0] for r in db.execute("SELECT bucket FROM owners WHERE email=?", (email,))}
+        db.close()
+        given = []
+        for b in COLLECTOR.adm_obj.get("buckets", []):
+            if b["id"] in mine and b.get("kind") != "platform":   # never the cluster's own services
+                for ns in b.get("namespaces", []):
+                    if ns not in self.spaces(email):
+                        self.hand_over(email, ns, by, ip)
+                        if ns in self.spaces(email):
+                            given.append(ns)
+        if given:
+            AUTH.log(email, "project handed over", "%s · by %s" % (", ".join(given), by), ip)
+            notify(email, "A project on %s is now yours to manage" % CLUSTER_NAME,
+                   "%s now appears under Your work on the dashboard, next to your own namespace. It kept running throughout." % ", ".join(given))
+        return given
+
+    def buckets_of(self, email):
+        """What an admin sees for one person: each project tied to them, with what it is using right now."""
+        db = AUTH._open()
+        mine = {r[0] for r in db.execute("SELECT bucket FROM owners WHERE email=?", (email,))}
+        acc = db.execute("SELECT namespace FROM accounts WHERE email=?", (email,)).fetchone()
+        db.close()
+        own, manage = (acc[0] if acc else ""), set(self.spaces(email))
+        if own:
+            mine.add(own[2:])
+        out = []
+        for b in COLLECTOR.adm_obj.get("buckets", []):
+            if b["id"] in mine or set(b.get("namespaces", [])) & (manage | {own}):
+                out.append({"id": b["id"], "namespaces": b.get("namespaces", []), "running": b.get("running", 0), "pending": b.get("pending", 0),
+                            "failed": b.get("failed", 0), "cpu": b.get("cpu", 0), "mem": b.get("mem", 0), "own": own in b.get("namespaces", []),
+                            "manages": sorted(set(b.get("namespaces", [])) & (manage | {own}))})
+        return out
+
     def claims(self, email=None):
         db = AUTH._open()
         q = ("SELECT * FROM claims WHERE email=? ORDER BY id DESC LIMIT 20", (email,)) if email else \
@@ -3036,6 +3073,7 @@ class GitHubLink:
         GATE.allow(gid, email)
         if True:
             PROV.ensure(email)
+            WORK.settle(email, "an admin's earlier link", ip)   # projects an admin tied to this address before they signed up
             mine = (PROV.mine(email).get("account") or {}).get("namespace")
             for ns in spaces[:8]:  # anything else that is provably theirs is handed to them to manage as well
                 if ns != mine and PROVISION == "live":
@@ -3657,7 +3695,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(403, {"error": "admins only"})
             who = urllib.parse.parse_qs(self.path.partition("?")[2]).get("email", [""])[0].strip().lower()
             try:
-                out = dict(WORK.overview(who), email=who, person=AUTH.name_of(who))
+                try:
+                    out = dict(WORK.overview(who), email=who, person=AUTH.name_of(who))
+                except PermissionError:   # linked to projects but not signed up yet: there is still something to show
+                    out = {"apps": [], "namespace": "", "email": who, "person": "", "not_signed_up": True}
+                out["buckets"] = WORK.buckets_of(who)
             except Exception as e:
                 print("admin work view failed: %s: %s" % (type(e).__name__, e), flush=True)
                 out = {"error": "Their work could not be read just now."}
@@ -4069,7 +4111,13 @@ class Handler(BaseHTTPRequestHandler):
             if not AUTH.allowed(email) or not bucket:
                 return self._json(400, {"error": "Give an institution address and a bucket."})
             AUTH.link(email, bucket, bool(body.get("on", True)), who, ip)
-            self._json(200, {"ok": True})
+            given = []
+            if body.get("on", True):   # linking is migrating: they see it and they run it, now or the moment they sign up
+                try:
+                    given = WORK.settle(email, who, ip)
+                except Exception as e:
+                    print("hand-over after link failed: %s: %s" % (type(e).__name__, e), flush=True)
+            self._json(200, {"ok": True, "given": given, "signed_up": PROV.has_account(email)})
         else:
             self._json(404, {"error": "not found"})
 

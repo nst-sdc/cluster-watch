@@ -1338,12 +1338,12 @@ async function renderPeople(force) {
       <input type="email" id="lkEmail" placeholder="person@institution" required aria-label="E-mail address">
       <input id="lkBucket" list="bucketList" placeholder="bucket" required aria-label="Bucket">
       <datalist id="bucketList">${state.buckets.filter(b => b.kind !== "platform").map(b => `<option value="${esc(b.id)}">`).join("")}</datalist>
-      <button class="btn primary">Link</button><span class="err" id="lkErr" style="align-self:center"></span></form>
+      <button class="btn primary">Give project to this person</button><span class="err" id="lkErr" style="align-self:center"></span></form>
     <table><thead><tr><th>Person</th><th>Institute</th><th>Role</th><th>Owns</th><th></th><th class="r">Sign-ins</th><th class="r">Last seen</th></tr></thead><tbody>` +
-    d.people.map(p => `<tr><td><b>${esc(p.name || "—")}</b><br><span style="font-size:12.5px;color:var(--muted)">${esc(p.email)}${p.github ? " · @" + esc(p.github) : ""}</span></td><td>${esc(p.institute || "")}</td><td class="dim">${p.admin ? "admin" : "member"}</td>
+    d.people.map(p => `<tr><td><b><a href="#" data-adminwork="${esc(p.email)}" style="color:inherit" title="See this person's projects and work">${esc(p.name || "—")}</a></b><br><span style="font-size:12.5px;color:var(--muted)">${esc(p.email)}${p.github ? " · @" + esc(p.github) : ""}</span></td><td>${esc(p.institute || "")}</td><td class="dim">${p.admin ? "admin" : "member"}</td>
       <td style="white-space:normal">${p.namespace ? `<span class="own fixed" title="Their own namespace">${esc(p.namespace)}</span>` : ""}${p.buckets.map(o => o.fixed ? `<span class="own fixed" title="Set by a namespace annotation">${esc(o.bucket)}</span>`
         : `<span class="own">${esc(o.bucket)}<button title="Remove this link" aria-label="Unlink ${esc(o.bucket)} from ${esc(p.email)}" data-unlink="${esc(p.email)}|${esc(o.bucket)}">×</button></span>`).join("") || `<span class="dim" style="color:var(--muted)">${p.admin ? "everything" : "nothing yet"}</span>`}</td>
-      <td>${p.namespace ? `<button class="btn" data-adminwork="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Their work</button> <button class="btn" data-folder="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Folder size</button>` : ""}</td><td class="r">${p.logins}</td><td class="r dim">${p.last_seen ? esc(stamp(p.last_seen, true)) : "never"}</td></tr>`).join("") + `</tbody></table></div>
+      <td>${p.namespace || p.buckets.length ? `<button class="btn" data-adminwork="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Projects and work</button> ` : ""}${p.namespace ? `<button class="btn" data-folder="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Folder size</button>` : ""}</td><td class="r">${p.logins}</td><td class="r dim">${p.last_seen ? esc(stamp(p.last_seen, true)) : "never"}</td></tr>`).join("") + `</tbody></table></div>
     <div class="section-head"><h2>Access log</h2><p>The latest 200 sign-ins, profile views and ownership changes.</p></div>
     <div class="panel tablewrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th><th>From</th></tr></thead><tbody>` +
     d.log.map(l => `<tr><td class="dim">${esc(stamp(l.ts, true))}</td><td>${esc(l.email)}</td><td class="${l.action.startsWith("refused") ? "bad" : ""}">${esc(l.action)}</td><td class="dim">${esc(l.detail)}</td><td class="dim">${esc(l.ip)}</td></tr>`).join("") + `</tbody></table></div>`;
@@ -1351,7 +1351,10 @@ async function renderPeople(force) {
   $("#linkForm").onsubmit = async e => {
     e.preventDefault();
     const r = await post("/api/admin/link", {email: $("#lkEmail").value, bucket: $("#lkBucket").value, on: true});
-    if (!r.ok) { $("#lkErr").textContent = (await r.json().catch(() => ({}))).error || "Could not link."; return; }
+    const lk = await r.json().catch(() => ({}));
+    if (!r.ok) { $("#lkErr").textContent = lk.error || "Could not link."; return; }
+    alert(lk.signed_up ? ((lk.given || []).length ? `Done. ${lk.given.join(", ")} is now under their Your work, still running. They have been e-mailed.` : "Done. It was already theirs to manage, or it has no namespace to hand over.")
+      : "Done. They have not signed up yet: the project keeps running and becomes theirs to manage the moment they sign up.");
     $("#lkEmail").value = $("#lkBucket").value = "";
     renderPeople(true);
   };
@@ -1359,6 +1362,7 @@ async function renderPeople(force) {
 document.addEventListener("click", async e => {
   const aw = e.target.closest("[data-adminwork]"), aa = e.target.closest("[data-adminact]");
   if (aw || aa) {
+    e.preventDefault();
     const who = (aw || aa).dataset.adminwork || (aa && aa.dataset.who);
     if (aa) {
       const [name, action, space] = aa.dataset.adminact.split("|");
@@ -1370,14 +1374,24 @@ document.addEventListener("click", async e => {
     const r = await fetch("/api/admin/work?email=" + encodeURIComponent(who), {cache: "no-store"}), d = await r.json().catch(() => ({}));
     if (!$("#awBox")) return;
     const btn = (a, action, label) => `<button class="btn" data-adminact="${esc(a.name)}|${action}|${esc(a.space || "")}" data-who="${esc(who)}">${label}</button> `;
-    $("#awBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : !(d.apps || []).length
+    const bk = d.buckets || [], projects = !r.ok ? "" : `<h3 style="margin:4px 0 6px;font-size:15px">Projects (buckets)</h3>` + (bk.length
+      ? `<div class="tablewrap"><table><thead><tr><th>Project</th><th>Namespaces</th><th class="r">Running</th><th class="r">CPU now</th><th class="r">Memory now</th><th>Can they manage it?</th></tr></thead><tbody>${bk.map(b =>
+          `<tr><td><b>${esc(b.id)}</b>${b.own ? `<br><span class="dim" style="font-size:12px">their own namespace</span>` : ""}</td><td class="wraps">${b.namespaces.map(esc).join(", ")}</td>
+           <td class="r">${b.running}${b.pending ? ` <span class="warn">+${b.pending} waiting</span>` : ""}${b.failed ? ` <span class="warn">${b.failed} failed</span>` : ""}</td>
+           <td class="r">${cores(b.cpu)}</td><td class="r">${mem(b.mem)}</td>
+           <td style="white-space:normal">${b.manages.length === b.namespaces.length ? "Yes" : d.not_signed_up ? `<span class="dim">As soon as they sign up</span>` : b.manages.length ? "Partly: " + b.manages.map(esc).join(", ") : `<span class="warn">Sees it only</span>`}</td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="sub">No project is tied to this person yet. Use the Link box above the people list: e-mail address plus project.</p>`)
+      + `<h3 style="margin:14px 0 6px;font-size:15px">What they have started</h3>`;
+    $("#awBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : projects + (d.not_signed_up
+      ? `<p class="sub">${esc(who)} has not signed up yet. The projects above keep running, and become theirs to manage the moment they sign up.</p>`
+      : !(d.apps || []).length
       ? `<p class="sub">${esc(d.person || who)} has nothing started in ${esc(d.namespace || "their namespace")}.</p>`
       : `<p class="sub">Namespace <b>${esc(d.namespace)}</b>${d.quota ? ` · may use ${cores(d.quota.cpu_lim)} cores, ${d.quota.mem_lim_gi} GiB${d.quota.gpu ? ", GPU " + d.quota.gpu : ""}` : ""}. What you do here is recorded in the access log, under your name and theirs.</p>
         <div class="tablewrap"><table><thead><tr><th>Name</th><th>Image</th><th>State</th><th></th></tr></thead><tbody>${d.apps.map(a => {
           const ended = a.state === "finished" || a.state === "failed", off = a.paused || a.state === "stopped";
           return `<tr><td><b>${esc(a.name)}</b><br><span class="dim" style="font-size:12px">${esc(a.kind)}${a.space ? " in " + esc(a.space) : ""}${a.gpu ? " · GPU " + a.gpu : ""}</span></td><td class="wraps">${esc(a.image)}</td>
             <td class="${a.problem ? "warn" : ""}" style="white-space:normal">${esc(a.problem || a.state)}</td>
-            <td>${off && !ended ? btn(a, "restart", "Start") : ""}${!off && !ended ? btn(a, "stop", "Stop") : ""}${a.kind === "job" && ended && !a.of ? btn(a, "retry", "Run again") : ""}${btn(a, "delete", "Remove")}</td></tr>`; }).join("")}</tbody></table></div>`;
+            <td>${off && !ended ? btn(a, "restart", "Start") : ""}${!off && !ended ? btn(a, "stop", "Stop") : ""}${a.kind === "job" && ended && !a.of ? btn(a, "retry", "Run again") : ""}${btn(a, "delete", "Remove")}</td></tr>`; }).join("")}</tbody></table></div>`);
     return;
   }
   const dcl = e.target.closest("[data-claim]");

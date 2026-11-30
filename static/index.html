@@ -387,7 +387,7 @@ function renderOverview(s) {
     `<div class="tile"><h4>Nodes</h4><div class="v num">${c.nodes_ready} of ${c.nodes} ready</div><div class="s" ${down ? 'style="color:var(--danger)"' : ""}>${down ? down + " not responding" : "all healthy"}</div></div>` +
     `<div class="tile"><h4>Waiting for space</h4><div class="v num">${c.blocked + c.queued ? (c.blocked + c.queued) : "Nobody"}</div><div class="s" ${c.pressure ? 'style="color:var(--danger)"' : ""}>${c.pressure ? esc(waitingBits.join(", ")) : c.full ? "nearly full: the next request may wait" : "there is room"}</div></div>` +
     c.gpus.map(g => `<div class="tile"><h4>GPU · ${esc(g.node)}</h4><div class="v num">${g.util.toFixed(0)}% busy</div>
-      <div class="s num">${mem(g.mem_used)} of ${mem(g.mem_total)} VRAM · ${g.temp.toFixed(0)}°C</div><div class="bar"><i style="width:${pct(g.mem_used, g.mem_total)}%"></i></div></div>`).join("");
+      <div class="s num">${mem(g.mem_used)} of ${mem(g.mem_total)} VRAM · ${g.temp.toFixed(0)}°C${g.outside ? ` · <b style="color:var(--warn,#b45309)">in use outside the dashboard</b>` : ""}</div><div class="bar"><i style="width:${pct(g.mem_used, g.mem_total)}%"></i></div></div>`).join("");
 }
 
 function vesselSVG() {

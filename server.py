@@ -456,18 +456,32 @@ class Collector:
         pod_metrics = kube_get("/apis/metrics.k8s.io/v1beta1/pods")["items"]
         node_metrics = kube_get("/apis/metrics.k8s.io/v1beta1/nodes")["items"]
         gpu_nodes, gpu_pods = self._gpu(pods)
-        # whole GPUs nobody has been given yet, and since when each namespace has held one
-        free, holders = 0, {}
+        # GPU shares nobody has been given yet, and since when each namespace has held one. Counted per machine, and
+        # never more than the card really has left: memory taken by programs run directly on the machine, outside
+        # Kubernetes, is not offered to anyone.
+        room, booked, holders = {}, collections.Counter(), {}
         for n in nodes:
             if not n["spec"].get("unschedulable") and any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"].get("conditions", [])):
-                free += int(float((n["status"].get("allocatable") or {}).get("nvidia.com/gpu", 0) or 0)) // GPU_SHARES * GPU_PER_CARD  # places for one more person, not raw slots
+                cards = int(float((n["status"].get("allocatable") or {}).get("nvidia.com/gpu", 0) or 0)) // GPU_SHARES
+                if cards:
+                    room[n["metadata"]["name"]] = cards * GPU_PER_CARD  # places for one more person, not raw slots
         for p in pods:
             want = pod_gpus(p["spec"])
             if p["spec"].get("nodeName") and p["status"].get("phase") in ("Pending", "Running"):
-                free -= want
+                booked[p["spec"]["nodeName"]] += want
                 t = calendar.timegm(time.strptime(p["metadata"]["creationTimestamp"], "%Y-%m-%dT%H:%M:%SZ"))
                 key = (p["metadata"]["namespace"], "gpu" if want else "cpu")
                 holders[key] = min(holders.get(key, t), t)
+        real = {g["node"]: g for g in gpu_nodes}
+        free = 0
+        for node, places in room.items():
+            left = places - booked[node]
+            g = real.get(node)
+            if g and GPU_MEM_MIB and "mem_free_mib" in g:
+                if not booked[node] and g.get("mem_used_mib", 0) > 500:   # nobody here was given this card, yet it is in use
+                    g["outside_mib"] = g["mem_used_mib"]
+                    left = min(left, int(g["mem_free_mib"] // GPU_MEM_MIB))
+            free += max(0, left)
         self.gpu_free, self.gpu_holders, self.gpu_seen = max(0, free), holders, now
 
         ns_owner = self._ns_owner(ns_items)
@@ -668,7 +682,7 @@ class Collector:
         for g in gpu_nodes:
             total = g.get("mem_used_mib", 0) + g.get("mem_free_mib", 0)
             gpus.append({"node": node_disp(g["node"]), "model": g.get("model", ""), "util": g.get("util", 0),
-                         "mem_used": int(g.get("mem_used_mib", 0) * 2**20), "mem_total": int(total * 2**20),
+                         "mem_used": int(g.get("mem_used_mib", 0) * 2**20), "mem_total": int(total * 2**20), "outside": int(g.get("outside_mib", 0) * 2**20),
                          "temp": g.get("temp", 0), "power": round(g.get("power", 0), 1)})
         gpus.sort(key=lambda g: g["node"])
 

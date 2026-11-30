@@ -5,7 +5,7 @@ It deploys CODE only: server.py and static/. Changes under deploy/ (permissions,
 automatically - a merged pull request cannot give the dashboard more power; an admin applies those by hand.
 If the new code does not compile, or the dashboard does not come back healthy, the previous code is put back
 and that commit is not tried again."""
-import io, json, os, py_compile, ssl, sys, tarfile, tempfile, time, urllib.request
+import hashlib, io, json, os, py_compile, ssl, sys, tarfile, tempfile, time, urllib.request
 
 REPO = os.environ["REPO"]                      # owner/name on GitHub
 BRANCH = os.environ.get("BRANCH", "main")
@@ -49,7 +49,11 @@ def roll(data, commit, note):
 
 
 def main():
-    sha = github("https://api.github.com/repos/%s/commits/%s" % (REPO, BRANCH), "application/vnd.github.sha").decode().strip()
+    # The plain download link, not the GitHub API: the API allows only 60 anonymous calls an hour per network address,
+    # and a whole campus shares one. The archive carries the commit it was made from.
+    raw = github("https://github.com/%s/archive/refs/heads/%s.tar.gz" % (REPO, BRANCH), "*/*")
+    tar = tarfile.open(fileobj=io.BytesIO(raw))
+    sha = tar.pax_headers.get("comment") or hashlib.sha1(raw).hexdigest()
     dep = kube("GET", DEP)
     notes = dep["metadata"].get("annotations") or {}
     running = (dep["spec"]["template"]["metadata"].get("annotations") or {}).get("cluster-watch/commit", "")
@@ -57,14 +61,13 @@ def main():
         return print("up to date at %s" % sha[:9])
     if sha == notes.get("cluster-watch/bad-commit"):
         return print("%s failed before and was put back; waiting for a newer commit" % sha[:9])
-    tar = tarfile.open(fileobj=io.BytesIO(github("https://api.github.com/repos/%s/tarball/%s" % (REPO, sha))))
     root = tar.getnames()[0].split("/")[0]
     new = {key: tar.extractfile("%s/%s" % (root, path)).read().decode() for key, path in FILES.items()}
     old = kube("GET", CM).get("data") or {}
-    if all(old.get(k) == v for k, v in new.items()):   # same code, only the label is behind (or only docs/deploy changed)
+    if all(old.get(k) == v for k, v in new.items()) and (running or notes.get("cluster-watch/commit-seen")):
+        # only docs or deploy/ changed: nothing to roll out, so nobody is interrupted
         kube("PATCH", DEP, {"metadata": {"annotations": {"cluster-watch/commit-seen": sha}}}, MERGE)
-        if running:
-            return print("no code change in %s" % sha[:9])
+        return print("no code change in %s" % sha[:9])
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
         f.write(new["server.py"])
     try:

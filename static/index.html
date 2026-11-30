@@ -1,0 +1,1412 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cluster Watch</title>
+<style>
+:root{
+  --bg:#f3f4f0; --surface:#fff; --sunken:#eceee9; --ink:#17211e; --muted:#5c6964; --line:#dde1db;
+  --liquid:#1f8f8a; --liquid-2:#5cc0b6; --idle:#aab4af; --warn:#b26a00; --danger:#c23b2e; --ok:#2c8f5a;
+  --c0:#2f7fd1; --c1:#d1672f; --c2:#2fa36b; --c3:#9a55c9; --c4:#c29a1c; --c5:#d14a7a; --c6:#3f9fb5;
+  --others:#98a39e; --platform:#66736e; --system:#c3cac5;
+  --shadow:0 1px 2px rgba(20,30,28,.06),0 4px 14px rgba(20,30,28,.05);
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0e1413; --surface:#161e1c; --sunken:#1d2725; --ink:#e7edea; --muted:#8e9f99; --line:#27332f;
+  --liquid:#35aaa2; --liquid-2:#7fd6cc; --idle:#55625e; --warn:#e0a040; --danger:#f0685a; --ok:#58c48a;
+  --c0:#5a9fe6; --c1:#e6875a; --c2:#55c28c; --c3:#b47fe0; --c4:#dcb944; --c5:#e6709a; --c6:#62bcd0;
+  --others:#6f7c77; --platform:#4d5a56; --system:#313d39; --shadow:none;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1320px;margin:0 auto;padding:20px 16px 64px}
+h1,h2,h3,p{margin:0}
+.num{font-variant-numeric:tabular-nums}
+button{font:inherit;color:inherit;cursor:pointer}
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
+header h1{font-size:20px;letter-spacing:-.01em;font-weight:650}
+.live{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 var(--ok);animation:pulse 2s infinite}
+.stale .dot{background:var(--warn);animation:none}
+@keyframes pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--ok) 60%,transparent)}100%{box-shadow:0 0 0 8px transparent}}
+.spacer{flex:1}
+.btn{border:1px solid var(--line);background:var(--surface);border-radius:8px;padding:7px 13px;font-size:14px}
+.btn:hover{border-color:var(--muted)}
+.btn.primary{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.badge{font-size:11px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;padding:2px 7px;border-radius:99px;background:var(--sunken);color:var(--muted)}
+.badge.admin{background:var(--ink);color:var(--bg)}
+
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:14px;box-shadow:var(--shadow);padding:18px}
+.overview{display:grid;gap:18px;grid-template-columns:minmax(0,1fr);margin-bottom:26px}
+.meter-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.meter-head h3{font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.meter-head .big{font-size:22px;font-weight:650;letter-spacing:-.02em}
+.meter-head .big small{font-size:14px;font-weight:450;color:var(--muted);letter-spacing:0}
+.stack{display:flex;height:26px;border-radius:7px;overflow:hidden;background:var(--sunken);gap:1px}
+.stack i{display:block;min-width:0;transition:flex-basis .8s ease}
+.stack i.sys{background:repeating-linear-gradient(135deg,var(--system) 0 5px,transparent 5px 9px)}
+.legend{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:10px;font-size:13px;color:var(--muted)}
+.legend span{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.legend b{color:var(--ink);font-weight:550}
+.sw{width:10px;height:10px;border-radius:3px;flex:none}
+.note{margin-top:12px;font-size:14px;color:var(--muted)}
+.note strong{color:var(--ink);font-weight:600}
+.meters{display:grid;gap:22px}
+.side{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-top:20px;padding-top:18px;border-top:1px solid var(--line)}
+.tile h4{margin:0 0 4px;font-size:12px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.tile .v{font-size:19px;font-weight:650}
+.tile .s{font-size:13px;color:var(--muted)}
+.bar{height:6px;border-radius:3px;background:var(--sunken);overflow:hidden;margin-top:6px}
+.bar i{display:block;height:100%;background:var(--liquid);border-radius:3px;transition:width .8s ease}
+
+.section-head{display:flex;align-items:baseline;gap:10px;margin:0 2px 12px;flex-wrap:wrap}
+.section-head h2{font-size:16px;font-weight:650}
+.section-head p{color:var(--muted);font-size:13px}
+.tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:0 0 16px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:9px;background:var(--surface);padding:2px}
+.seg button{border:0;background:none;padding:6px 14px;border-radius:7px;font-size:14px;color:var(--muted)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.seg button .n{opacity:.65;font-variant-numeric:tabular-nums;margin-left:5px;font-size:12px}
+#q{flex:1;min-width:180px;max-width:340px;padding:8px 12px;border-radius:9px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font:inherit}
+.nomatch{grid-column:1/-1;color:var(--muted);padding:18px 2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:14px;margin-bottom:28px}
+.bucket{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 14px 12px;box-shadow:var(--shadow);text-align:left;display:block;width:100%;position:relative}
+button.bucket:hover{border-color:var(--muted)}
+.bucket .top{display:flex;align-items:center;gap:7px;min-width:0}
+.bucket .name{font-weight:620;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:1;min-width:0}
+.bucket .mail{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-height:17px}
+.bucket .kind{font-size:11px;color:var(--muted);flex:none}
+.vessel{display:block;width:100%;height:112px;margin:8px 0 4px}
+.vessel .shell{fill:var(--sunken);stroke:var(--line);stroke-width:1.5}
+.vessel .rim{fill:none;stroke:var(--muted);stroke-width:2.5;stroke-linecap:round;opacity:.55}
+.vessel .handle{fill:none;stroke:var(--muted);stroke-width:1.6;opacity:.35}
+.vessel .liq{transition:transform 1s cubic-bezier(.3,.7,.3,1)}
+.vessel .liq rect{fill:var(--liquid)}
+.vessel .liq path{fill:var(--liquid-2);opacity:.55;animation:slosh 5s linear infinite}
+.bucket.idle .liq rect{fill:var(--idle)} .bucket.idle .liq path{fill:var(--idle);animation:none}
+.bucket.hot .liq rect{fill:var(--danger)} .bucket.hot .liq path{fill:var(--danger)}
+@keyframes slosh{to{transform:translateX(-60px)}}
+@media (prefers-reduced-motion:reduce){.vessel .liq path,.dot{animation:none}}
+.vessel .mark{stroke:var(--ink);stroke-width:1.2;stroke-dasharray:3 3;opacity:.6;transition:transform 1s ease}
+.vessel text{font-size:8.5px;fill:var(--muted)}
+.bucket .cpu{font-size:24px;font-weight:660;letter-spacing:-.02em;line-height:1.1}
+.bucket .cpu small{font-size:13px;font-weight:450;color:var(--muted);letter-spacing:0}
+.bucket .cap{font-size:12.5px;color:var(--muted);min-height:18px}
+.bucket .row{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-top:8px}
+.bucket .row b{color:var(--ink);font-weight:550}
+.spark{display:block;width:100%;height:26px;margin-top:8px}
+.spark polyline{fill:none;stroke:var(--liquid);stroke-width:1.4;vector-effect:non-scaling-stroke}
+.bucket .foot{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--muted)}
+.chip{padding:1px 7px;border-radius:99px;background:var(--sunken)}
+.chip.warn{color:var(--warn)} .chip.bad{color:var(--danger)}
+.empties{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:28px}
+.empties .e{border:1px dashed var(--line);border-radius:99px;padding:4px 12px;font-size:13px;color:var(--muted);background:none}
+button.e:hover{border-color:var(--muted);color:var(--ink)}
+
+.tablewrap{overflow-x:auto;margin-bottom:28px;padding:0}
+#dBody .tablewrap{max-height:56vh;overflow:auto;margin-bottom:0}
+table{border-collapse:collapse;width:100%;font-size:13.5px}
+th,td{padding:9px 14px;text-align:left;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted);font-weight:600;background:var(--surface);position:sticky;top:0;z-index:2;box-shadow:inset 0 -1px 0 var(--line)}
+tr:last-child td{border-bottom:0}
+td.r,th.r{text-align:right;font-variant-numeric:tabular-nums}
+td.dim{color:var(--muted)} td.bad{color:var(--danger)} td.warn{color:var(--warn)}
+td.wraps{white-space:normal;word-break:break-all;min-width:220px;color:var(--muted);font-size:12.5px}
+.link{background:none;border:0;padding:0;color:var(--ink);font-weight:600;text-decoration:underline;text-decoration-color:var(--line);text-underline-offset:3px}
+
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);padding:0;box-shadow:0 20px 60px rgba(0,0,0,.3);max-width:min(1180px,calc(100vw - 24px));width:100%}
+dialog.small{max-width:380px}
+dialog::backdrop{background:rgba(10,16,15,.55)}
+.dhead{display:flex;align-items:center;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
+.dhead h2{font-size:17px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.dbody{padding:16px 18px;max-height:72vh;overflow:auto}
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:14px;margin-bottom:16px}
+form.login{padding:18px;display:grid;gap:12px}
+form.login label{font-size:13px;color:var(--muted)}
+input[type=password]{width:100%;padding:9px 11px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;margin-top:5px}
+.err{color:var(--danger);font-size:13px;min-height:18px}
+.ranges{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
+.ranges .since{font-size:13px;color:var(--muted)}
+.chartbox{margin:6px 0 18px}
+.chartbox h3{font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.chartbox h3 span{text-transform:none;letter-spacing:0;font-weight:450;display:inline-flex;align-items:center;gap:6px}
+.key{width:16px;height:0;border-top:2px solid var(--liquid);display:inline-block}
+.key.res{border-top:2px dashed var(--muted)}
+.plot{position:relative;margin-top:6px}
+.plot svg{display:block;width:100%;height:190px;overflow:visible}
+.plot .gridl{stroke:var(--line);stroke-width:1}
+.plot .ax{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.plot .used{fill:none;stroke:var(--liquid);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.plot .area{fill:var(--liquid);opacity:.12}
+.plot .res{fill:none;stroke:var(--muted);stroke-width:1.5;stroke-dasharray:5 4}
+.plot .cross{stroke:var(--muted);stroke-width:1;display:none}
+.plot .pt{fill:var(--liquid);stroke:var(--surface);stroke-width:2;display:none}
+.tip{position:absolute;top:4px;pointer-events:none;background:var(--ink);color:var(--bg);border-radius:8px;padding:7px 10px;font-size:12.5px;line-height:1.45;white-space:nowrap;display:none;z-index:2;font-variant-numeric:tabular-nums}
+.tip b{font-weight:600}
+.emptyplot{padding:34px 12px;text-align:center;color:var(--muted);font-size:14px;background:var(--sunken);border-radius:10px;margin-top:6px}
+#clusterSwitch button{display:inline-flex;align-items:center;gap:6px}
+#clusterSwitch button .d{width:7px;height:7px;border-radius:50%;background:var(--ok)}
+#clusterSwitch button.down .d{background:var(--danger)}
+#clusterSwitch button[aria-pressed=false] .d{opacity:.5}
+.peerdown{max-width:640px;margin:8vh auto 0;text-align:center;color:var(--muted)}
+.peerdown h2{color:var(--ink);font-size:20px;margin-bottom:8px}
+.peerflag{font-size:12px;color:var(--muted);margin-left:8px}
+.who{font-size:13px;color:var(--muted);max-width:42vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.signin{max-width:400px;margin:8vh auto 0;display:grid;gap:14px}
+.signin h2{font-size:20px}
+.signin p{color:var(--muted);font-size:14px}
+.signin label{font-size:13px;color:var(--muted);display:grid;gap:5px}
+.signin input,.linkform input{padding:10px 12px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;width:100%}
+.signin input.code{font-size:24px;letter-spacing:.35em;text-align:center;font-variant-numeric:tabular-nums}
+.signin .rowb{display:flex;gap:8px;justify-content:space-between;align-items:center}
+.bucket.mine{border-color:var(--liquid);box-shadow:0 0 0 1px var(--liquid),var(--shadow)}
+.bucket.locked{cursor:default}
+.banner{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--warn);border-radius:10px;padding:12px 14px;margin-bottom:18px;font-size:14px}
+.minebox{margin-bottom:26px}
+.minebox h2{font-size:16px;margin-bottom:4px}
+.minebox .sub{color:var(--muted);font-size:14px;margin-bottom:14px}
+.minebox .acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}
+.minebox details{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}
+.minebox summary{cursor:pointer;font-weight:600}
+.askform{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:12px}
+.askform label{font-size:13px;color:var(--muted);display:grid;gap:4px}
+.askform input[type=number],.askform textarea{padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;width:100%}
+.askform .wide{grid-column:1/-1}
+.askform .chk{display:flex;gap:8px;align-items:center;color:var(--ink)}
+.st{font-size:12px;font-weight:600;padding:1px 8px;border-radius:99px;background:var(--sunken);color:var(--muted)}
+.st.pending{color:var(--warn)} .st.approved{color:var(--ok)} .st.declined{color:var(--danger)}
+.linkform{display:flex;gap:8px;flex-wrap:wrap;padding:14px;border-bottom:1px solid var(--line)}
+.linkform input{flex:1;min-width:180px;width:auto;padding:8px 11px}
+.own{display:inline-flex;align-items:center;gap:4px;padding:1px 4px 1px 9px;border-radius:99px;background:var(--sunken);margin:2px 4px 2px 0;font-size:12.5px}
+.own button{border:0;background:none;color:var(--muted);padding:0 4px;font-size:15px;line-height:1}
+.own button:hover{color:var(--danger)}
+.own.fixed{padding-right:9px}
+.loading{padding:60px 0;text-align:center;color:var(--muted)}
+:focus-visible{outline:2px solid var(--liquid);outline-offset:2px}
+@media (max-width:520px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.bucket{padding:11px}.bucket .cpu{font-size:20px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1 id="title">Cluster Watch</h1>
+    <div class="seg" id="clusterSwitch" role="group" aria-label="Cluster" hidden></div>
+    <span class="live" id="live" hidden><span class="dot"></span><span id="liveText">connecting…</span></span>
+    <span class="spacer"></span>
+    <span class="who" id="who" hidden></span>
+    <span class="badge" id="role" hidden>member</span>
+    <button class="btn" id="authBtn" hidden>Sign out</button>
+  </header>
+  <div id="app"><div class="loading">Reading the cluster…</div></div>
+</div>
+
+<dialog id="detail"><div class="dhead"><h2 id="dTitle"></h2><button class="btn" id="dClose">Close</button></div><div class="dbody" id="dBody"></div></dialog>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+// Rebuild an element's HTML without losing the scroll position of its scrollable tables (live updates).
+function setHTML(el, html) {
+  if (!el) return;
+  const saved = [...el.querySelectorAll(".tablewrap")].map(t => [t.scrollLeft, t.scrollTop]);
+  el.innerHTML = html;
+  el.querySelectorAll(".tablewrap").forEach((t, i) => { if (saved[i]) { t.scrollLeft = saved[i][0]; t.scrollTop = saved[i][1]; } });
+}
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cores = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
+const mem = b => b >= 2**30 ? (b / 2**30).toFixed(b >= 10 * 2**30 ? 0 : 1) + " GiB" : Math.round(b / 2**20) + " MiB";
+const pct = (a, b) => b > 0 ? Math.min(100, a / b * 100) : 0;
+const age = s => s >= 172800 ? Math.floor(s / 86400) + "d" : s >= 7200 ? Math.floor(s / 3600) + "h" : s >= 120 ? Math.floor(s / 60) + "m" : s + "s";
+const span = s => s >= 3600 ? "hour" : s >= 120 ? Math.round(s / 60) + " minutes" : "minute";
+const PALETTE = 7;
+// Count a number smoothly from what it showed to its new value, so changes glide instead of jumping.
+function glide(el, to, fmt) {
+  const from = el._v === undefined ? to : el._v, t0 = performance.now();
+  el._v = to; el._fmt = fmt;
+  cancelAnimationFrame(el._raf);
+  if (from === to || document.hidden || matchMedia("(prefers-reduced-motion: reduce)").matches) { el.firstChild ? el.firstChild.nodeValue = fmt(to) + " " : el.prepend(fmt(to) + " "); return; }
+  const step = now => {
+    const k = Math.min(1, (now - t0) / 900), e = 1 - Math.pow(1 - k, 3);
+    el.firstChild.nodeValue = fmt(from + (to - from) * e) + " ";
+    if (k < 1) el._raf = requestAnimationFrame(step);
+  };
+  if (!el.firstChild || el.firstChild.nodeType !== 3) el.prepend(fmt(from) + " ");
+  el._raf = requestAnimationFrame(step);
+}
+let state = null, built = false, openBucket = null, lastFetch = 0, currentCluster = "";
+function renderSwitch(s) {
+  const sw = $("#clusterSwitch"), real = s.clusters || [];
+  sw.hidden = real.length < 2;
+  if (real.length < 2) return;
+  try { localStorage.setItem("cw_clusters", JSON.stringify(real.map(c => ({name: c.name, url: c.url, self: c.self})))); } catch (e) {}
+  const cl = [{id: "all", name: "All", ok: real.every(c => c.ok !== false), self: false, all: true}].concat(real);
+  sw.innerHTML = cl.map(c => `<button data-cluster="${esc(c.id)}" aria-pressed="${c.id === (currentCluster || real[0].id)}" class="${c.ok === false ? "down" : ""}" title="${c.all ? "every cluster together" : c.self ? "this cluster" : c.ok ? ("updated " + (c.age || 0) + "s ago") : esc("not answering" + (c.reason ? ": " + c.reason : ""))}"><span class="d"></span>${esc(c.name)}</button>`).join("");
+}
+let view = "all", query = "";
+try { view = localStorage.getItem("cw_view") || "all"; } catch (e) {}
+if (!["all", "user", "project", "node"].includes(view)) view = "all";
+// A node dressed as a bucket, so it gets the same card, profile and history.
+function nodeEntity(n) {
+  const g = state && state.cluster.gpus.find(x => x.node === n.name);
+  return {id: "node:" + n.name, name: n.name, kind: "node", ready: n.ready, cpu: n.cpu, mem: n.mem, cpu_req: n.cpu_req, mem_req: n.mem_req,
+    cap_cpu: n.cpu_cap, cap_label: "cores", quota_mem: n.mem_cap, mem_lim: 0, running: n.pods, pending: 0, failed: 0, done: 0,
+    gpu: 0, gpuInfo: g, gpuName: n.gpu, roles: n.roles, spec: n,
+    load: n.ready ? Math.max(n.cpu / n.cpu_cap, n.mem / n.mem_cap) : -1, hist: n.hist || [], peak_cpu: n.cpu, unbounded: 0, since: 0};
+}
+const podsOn = name => state.admin ? state.buckets.flatMap(b => b.pods.filter(p => p.node === name)).sort((a, b) => b.cpu - a.cpu) : null;
+function entity(id) {
+  if (!state) return null;
+  if (id.startsWith("node:")) {
+    const n = state.nodes.find(x => "node:" + x.name === id);
+    if (!n) return null;
+    const e = nodeEntity(n), pods = podsOn(n.name);
+    if (pods) { e.pods = pods; e.namespaces = [...new Set(pods.map(p => p.ns))].sort(); }
+    return e;
+  }
+  return state.buckets.find(x => x.id === id) || null;
+}
+function matches(b) {
+  if (view !== "all" && b.kind !== view) return false;
+  if (b.kind === "node" && query.trim() && state.admin) {
+    const q = query.trim().toLowerCase();
+    return b.name.includes(q) || podsOn(b.name).some(p => p.name.includes(q) || p.ns.includes(q) || p.image.toLowerCase().includes(q));
+  }
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (b.name.toLowerCase().includes(q)) return true;
+  if (((state.emails && state.emails[b.id]) || []).some(m => m.includes(q))) return true;
+  // Admins can also find a bucket by namespace, pod, image or node.
+  return !!b.pods && (b.namespaces.some(n => n.includes(q)) ||
+    b.pods.some(p => p.name.includes(q) || p.image.toLowerCase().includes(q) || p.node === q));
+}
+function renderTools(s) {
+  const n = k => k === "node" ? s.nodes.length : s.buckets.filter(b => k === "all" || b.kind === k).length;
+  document.querySelectorAll(".seg button[data-view]").forEach(btn => {
+    const k = btn.dataset.view;
+    btn.setAttribute("aria-pressed", String(k === view));
+    btn.innerHTML = `${k === "all" ? (s.admin ? "Buckets" : "My work") : k === "user" ? "Users" : k === "node" ? "Nodes" : "Projects"}<span class="n">${n(k)}</span>`;
+  });
+  $("#q").placeholder = view === "node" ? (s.admin ? "Search nodes, or pods running on them" : "Search nodes") : s.admin ? "Search buckets, namespaces, pods, images" : "Search buckets";
+}
+const colorOf = new Map(), cards = new Map();
+
+function assignColors(buckets) {
+  // A bucket keeps its colour for as long as it stays among the biggest users.
+  const top = buckets.filter(b => b.kind !== "platform" && b.cpu > 0.05).slice(0, PALETTE).map(b => b.id);
+  for (const id of [...colorOf.keys()]) if (!top.includes(id)) colorOf.delete(id);
+  const used = new Set(colorOf.values());
+  for (const id of top) if (!colorOf.has(id)) {
+    let i = 0; while (used.has(i)) i++;
+    colorOf.set(id, i); used.add(i);
+  }
+}
+
+function capOf(b, c) {
+  if (b.cap_cpu > 0) return {v: b.cap_cpu, label: b.cap_label};
+  return {v: c.cpu_cap, label: null};
+}
+
+function skeleton() {
+  $("#app").innerHTML = `
+  <section class="panel overview">
+    <div class="meters">
+      <div><div class="meter-head"><h3>CPU in use</h3><div class="big num" id="cpuBig"></div></div>
+        <div class="stack" id="cpuStack" role="img"></div><div class="legend" id="cpuLegend"></div></div>
+      <div><div class="meter-head"><h3>Memory in use</h3><div class="big num" id="memBig"></div></div>
+        <div class="stack" id="memStack" role="img"></div></div>
+    </div>
+    <p class="note" id="note"></p>
+    <p style="margin-top:14px"><button class="btn" id="clusterHist">Cluster usage over time</button></p>
+    <div class="side" id="tiles"></div>
+  </section>
+  <div id="banner"></div>
+  <div id="mine"></div>
+  <div id="adminTop"></div>
+  <div class="tools">
+    <div class="seg" role="group" aria-label="Show">
+      <button data-view="all">All</button><button data-view="user">Users</button><button data-view="project">Projects</button><button data-view="node">Nodes</button>
+    </div>
+    <input type="search" id="q" placeholder="Search buckets" aria-label="Search buckets" autocomplete="off">
+  </div>
+  <div class="section-head"><h2 id="gridTitle">Active buckets</h2><p id="activeSub"></p></div>
+  <div class="grid" id="grid"></div>
+  <div class="section-head" id="emptyHead"><h2>Empty buckets</h2><p id="emptySub"></p></div>
+  <div class="empties" id="empties"></div>
+  <div id="adminBottom"></div>
+  <div id="peopleBox"></div>`;
+  built = true;
+}
+
+function stack(el, parts, total) {
+  el.innerHTML = parts.filter(p => p.v > 0).map(p =>
+    `<i class="${p.cls || ""}" style="flex:0 0 ${(p.v / total * 100).toFixed(3)}%;${p.color ? "background:" + p.color : ""}" title="${esc(p.name)}: ${esc(p.text)}"></i>`).join("");
+}
+
+function renderOverview(s) {
+  const c = s.cluster, bs = s.buckets;
+  const seg = key => {
+    const parts = [], fmt = key === "cpu" ? v => cores(v) + " cores" : mem;
+    let others = s.rest ? s.rest[key] : 0, platform = s.rest ? s.rest["platform_" + key] : 0;
+    for (const b of bs) {
+      if (b.kind === "platform") platform += b[key];
+      else if (colorOf.has(b.id)) parts.push({name: b.name, v: b[key], color: `var(--c${colorOf.get(b.id)})`, text: fmt(b[key])});
+      else others += b[key];
+    }
+    parts.sort((a, b) => b.v - a.v);
+    parts.push({name: "Everyone else", v: others, color: "var(--others)", text: fmt(others)});
+    parts.push({name: "Cluster services", v: platform, color: "var(--platform)", text: fmt(platform)});
+    const sys = Math.max(0, c[key] - c["pods_" + key]);
+    parts.push({name: "Node overhead", v: sys, cls: "sys", text: fmt(sys)});
+    return parts;
+  };
+  const cpuParts = seg("cpu");
+  stack($("#cpuStack"), cpuParts, c.cpu_cap);
+  stack($("#memStack"), seg("mem"), c.mem_cap);
+  for (const [id, v, fmt, tail] of [["#cpuBig", c.cpu, cores, `of ${cores(c.cpu_cap)} cores · ${pct(c.cpu, c.cpu_cap).toFixed(0)}%`],
+                                    ["#memBig", c.mem, mem, `of ${mem(c.mem_cap)} · ${pct(c.mem, c.mem_cap).toFixed(0)}%`]]) {
+    const el = $(id);
+    if (!$("small", el)) el.innerHTML = ` <small></small>`;
+    $("small", el).textContent = tail;
+    glide(el, v, fmt);
+  }
+  $("#cpuLegend").innerHTML = cpuParts.filter(p => p.v > 0.005).map(p =>
+    `<span><i class="sw ${p.cls || ""}" style="background:${p.color || "var(--system)"}"></i>${esc(p.name)} <b class="num">${cores(p.v)}</b></span>`).join("") +
+    `<span><i class="sw" style="background:var(--sunken);border:1px solid var(--line)"></i>Free <b class="num">${cores(Math.max(0, c.cpu_cap - c.cpu))}</b></span>`;
+  const ratio = c.pods_cpu > 0 ? c.cpu_req / c.pods_cpu : 0;
+  $("#note").innerHTML = `<strong>${cores(c.cpu_req)} cores are reserved</strong> by running workloads, and <strong>${cores(c.pods_cpu)}</strong> are being used by them` +
+    (ratio >= 1.5 ? ` — ${ratio.toFixed(1)}× more is held than worked.` : ".") +
+    ` Memory: ${mem(c.mem_req)} reserved, ${mem(c.pods_mem)} used.`;
+  const waitingBits = [c.blocked ? `${c.blocked} app${c.blocked === 1 ? "" : "s"} waiting for space` : "", c.queued ? `${c.queued} ${c.queued === 1 ? "person" : "people"} in the queue for a namespace` : ""].filter(Boolean);
+  let fullBox = $("#fullBox");
+  if (!fullBox) { fullBox = document.createElement("div"); fullBox.id = "fullBox"; $("#banner").before(fullBox); }
+  fullBox.innerHTML = c.pressure ? `<div class="banner" style="border-left-color:var(--danger)"><b>The cluster is full right now.</b> ${esc(waitingBits.join(" and "))}. New work starts automatically as space frees up, in the order it was asked for. To make room, work that nobody has used for ${s.busy_hours} hours is being stopped (its owner is warned first, and the data is kept).</div>` : "";
+  const down = c.nodes - c.nodes_ready;
+  $("#tiles").innerHTML =
+    `<div class="tile"><h4>Nodes</h4><div class="v num">${c.nodes_ready} of ${c.nodes} ready</div><div class="s" ${down ? 'style="color:var(--danger)"' : ""}>${down ? down + " not responding" : "all healthy"}</div></div>` +
+    `<div class="tile"><h4>Waiting for space</h4><div class="v num">${c.blocked + c.queued ? (c.blocked + c.queued) : "Nobody"}</div><div class="s" ${c.pressure ? 'style="color:var(--danger)"' : ""}>${c.pressure ? esc(waitingBits.join(", ")) : c.full ? "nearly full: the next request may wait" : "there is room"}</div></div>` +
+    c.gpus.map(g => `<div class="tile"><h4>GPU · ${esc(g.node)}</h4><div class="v num">${g.util.toFixed(0)}% busy</div>
+      <div class="s num">${mem(g.mem_used)} of ${mem(g.mem_total)} VRAM · ${g.temp.toFixed(0)}°C</div><div class="bar"><i style="width:${pct(g.mem_used, g.mem_total)}%"></i></div></div>`).join("");
+}
+
+function vesselSVG() {
+  // Bucket body: wide at the rim, narrow at the base. Liquid is a tall rect moved by translateY.
+  return `<svg class="vessel" viewBox="0 0 120 100" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <defs><clipPath id="CLIP"><path d="M14 12 H106 L96 92 Q95 97 90 97 H30 Q25 97 24 92 Z"/></clipPath></defs>
+    <path class="handle" d="M16 12 C16 -6 104 -6 104 12"/>
+    <path class="shell" d="M14 12 H106 L96 92 Q95 97 90 97 H30 Q25 97 24 92 Z"/>
+    <g clip-path="url(#CLIP)"><g class="liq" style="transform:translateY(85px)">
+      <path d="M-60 12 q15 -5 30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 t30 0 V20 H-60 Z"/>
+      <rect x="0" y="12" width="120" height="100"/></g>
+      <line class="mark" x1="0" x2="120" y1="12" y2="12" style="transform:translateY(85px)"/></g>
+    <path class="rim" d="M11 12 H109"/></svg>`;
+}
+
+// You can open your own buckets and any node; admins can open everything.
+const canOpen = b => !!state && (state.admin || b.kind === "node" || b.pods !== undefined);
+const isMine = b => !!state && state.me.buckets.includes(b.id);
+function makeCard(b) {
+  const el = document.createElement(canOpen(b) ? "button" : "div");
+  if (!canOpen(b)) el.classList.add("locked");
+  el.className = "bucket";
+  el.innerHTML = `<div class="top"><i class="sw" hidden></i><span class="name"></span><span class="kind"></span></div>
+    <div class="mail"></div>
+    ${vesselSVG().replace(/CLIP/g, "clip-" + b.id.replace(/[^a-z0-9]/gi, "_"))}
+    <div class="cpu num"></div><div class="cap num"></div>
+    <div class="row"><span>Memory</span><b class="num m"></b></div><div class="bar"><i class="mb"></i></div>
+    <svg class="spark" viewBox="0 0 100 26" preserveAspectRatio="none" aria-hidden="true"><polyline/></svg>
+    <div class="foot"></div>`;
+  if (canOpen(b)) el.addEventListener("click", () => showBucket(el.dataset.id));
+  el.dataset.id = b.id;
+  return el;
+}
+
+function updateCard(el, b, c) {
+  const cap = capOf(b, c), level = Math.min(1, b.cpu / cap.v), reserved = Math.min(1, b.cpu_req / cap.v);
+  const y = v => `translateY(${(85 * (1 - v)).toFixed(1)}px)`;
+  $(".name", el).textContent = b.kind === "platform" ? "Cluster services" : b.name;
+  $(".name", el).title = b.name;
+  const mails = (state.emails && state.emails[b.id]) || [];
+  $(".mail", el).textContent = mails.length > 1 ? `${mails[0]} +${mails.length - 1}` : mails[0] || "";
+  $(".mail", el).title = mails.join(", ");
+  el.classList.toggle("mine", isMine(b));
+  $(".kind", el).textContent = isMine(b) ? "yours" : b.kind === "node" ? (b.roles.length ? "control plane" : "node") : b.kind === "user" ? "user" : b.kind === "project" ? "project" : "system";
+  const sw = $(".sw", el);
+  sw.hidden = !colorOf.has(b.id);
+  if (!sw.hidden) sw.style.background = `var(--c${colorOf.get(b.id)})`;
+  $(".liq", el).style.transform = y(Math.max(level, b.cpu > 0.001 ? 0.03 : 0));
+  const mark = $(".mark", el);
+  mark.style.display = b.cpu_req > 0 ? "" : "none";
+  mark.style.transform = y(reserved);
+  if (!$(".cpu small", el)) $(".cpu", el).innerHTML = ` <small>cores</small>`;
+  glide($(".cpu", el), b.cpu, cores);
+  $(".cap", el).textContent = (cap.label ? `of ${cores(cap.v)} ${cap.label}` : "no limit set") + (b.cpu_req > 0 ? ` · ${cores(b.cpu_req)} reserved` : "");
+  const memCap = b.quota_mem || b.mem_lim || b.mem_req;
+  $(".m", el).textContent = mem(b.mem) + (memCap ? " / " + mem(memCap) : "");
+  $(".mb", el).style.width = pct(b.mem, memCap || c.mem_cap) + "%";
+  const h = b.hist, max = Math.max(0.05, ...h);
+  $("polyline", el).setAttribute("points", h.length < 2 ? "" : h.map((v, i) => `${(i / (h.length - 1) * 100).toFixed(1)},${(24 - v / max * 22).toFixed(1)}`).join(" "));
+  const idle = b.kind !== "node" && b.cpu_req >= 0.5 && b.peak_cpu < b.cpu_req * 0.1;
+  el.classList.toggle("idle", idle);
+  el.classList.toggle("hot", !!cap.label && level >= 0.9);
+  el.title = b.cpu_req > 0 ? "Dashed line: the CPU this bucket has reserved" : "";
+  $(".foot", el).innerHTML = (b.kind === "node"
+      ? (b.ready ? `<span class="chip ${b.load >= .8 ? "bad" : b.load >= .5 ? "warn" : ""}">${b.load >= .8 ? "Busy" : b.load >= .5 ? "Moderate" : "Quiet"} · ${(b.load * 100).toFixed(0)}%</span><span class="chip num">${b.running} pods</span>`
+                 : `<span class="chip bad">not responding</span>`) +
+        (b.gpuInfo ? `<span class="chip num">GPU ${b.gpuInfo.util.toFixed(0)}% · ${mem(b.gpuInfo.mem_used)}${b.gpuInfo.temp ? " · " + b.gpuInfo.temp.toFixed(0) + "°C" : ""}</span>` : b.gpuName ? `<span class="chip">GPU</span>` : "")
+      : `<span class="chip num">${b.running} running</span>`) +
+    (b.pending ? `<span class="chip warn num">${b.pending} waiting</span>` : "") +
+    (state && state.admin && b.kind === "project" && !b.cluster && !((state.emails || {})[b.id] || []).length ? `<span class="chip warn" title="No owner on record. Only admins see it; it is never stopped automatically.">no owner</span>` : "") +
+    (b.blocked ? `<span class="chip bad num" title="The cluster is full; these start when space frees up">${b.blocked} waiting for space</span>` : "") +
+    (b.failed ? `<span class="chip bad num">${b.failed} failed</span>` : "") +
+    (b.done ? `<span class="chip num">${b.done} finished</span>` : "") +
+    (b.gpu ? `<span class="chip num">GPU ×${b.gpu}${b.gpu_mem_used ? " · " + mem(b.gpu_mem_used) : ""}</span>` : "") +
+    (idle ? `<span class="chip warn">holding, not using</span>` : "");
+}
+
+function renderBuckets(s) {
+  const nodeView = view === "node";
+  const all = nodeView ? s.nodes.map(nodeEntity).sort((a, b) => b.load - a.load || a.name.localeCompare(b.name)) : s.buckets;
+  const shown = all.filter(matches), filtered = shown.length !== all.length;
+  const active = (nodeView ? shown : shown.filter(b => b.running + b.pending + b.failed > 0 || isMine(b)))
+    .slice().sort((a, b) => isMine(b) - isMine(a));
+  const empty = nodeView ? [] : shown.filter(b => b.running + b.pending + b.failed === 0 && !isMine(b)).sort((a, b) => a.name.localeCompare(b.name));
+  $("#gridTitle").textContent = nodeView ? "Nodes" : s.admin ? "Active buckets" : "Your work";
+  document.querySelectorAll('.seg [data-view="user"], .seg [data-view="project"]').forEach(x => x.hidden = !s.admin);
+  $("#emptyHead").hidden = $("#empties").hidden = nodeView;
+  const grid = $("#grid"), seen = new Set();
+  active.forEach((b, i) => {
+    let el = cards.get(b.id);
+    if (!el) { el = makeCard(b); cards.set(b.id, el); }
+    updateCard(el, b, s.cluster);
+    if (grid.children[i] !== el) grid.insertBefore(el, grid.children[i] || null);
+    seen.add(b.id);
+  });
+  for (const [id, el] of cards) if (!seen.has(id)) { el.remove(); cards.delete(id); }
+  let none = $(".nomatch", grid);
+  if (!active.length && filtered) {
+    if (!none) { none = document.createElement("p"); none.className = "nomatch"; grid.appendChild(none); }
+    none.textContent = empty.length ? "No match has anything running — see the empty buckets below." : "Nothing matches. Try a shorter search or switch back to All.";
+  } else if (none) none.remove();
+  const what = (view === "user" ? "user" : view === "project" ? "project" : "bucket") + (active.length === 1 ? "" : "s");
+  if (nodeView) $("#activeSub").textContent = `${active.length} machine${active.length === 1 ? "" : "s"}, busiest first (by CPU or memory, whichever is fuller). The level shows live CPU against the cores each one has; the dashed line is what its pods have reserved.`;
+  else if (!s.admin) $("#activeSub").textContent = active.length ? "Only you and the admins can see this. The level shows your live CPU against what you are allowed." : "Nothing of yours is on the cluster yet. Other people's work is never shown here.";
+  else $("#activeSub").textContent = `${active.length} ${what} with something running, biggest CPU user first. The level shows live CPU against what each is allowed.`;
+  $("#emptyHead").hidden = $("#empties").hidden = nodeView || !s.admin;
+  $("#emptySub").textContent = empty.length ? `${empty.length} with nothing running right now` : "none";
+  $("#empties").innerHTML = empty.map(b => canOpen(b) ? `<button class="e" data-id="${esc(b.id)}">${esc(b.name)}</button>` : `<span class="e">${esc(b.name)}</span>`).join("");
+}
+
+function renderAdmin(s) {
+  if (!s.admin) { $("#adminTop").innerHTML = $("#adminBottom").innerHTML = ""; return; }
+  const w = span(s.window);
+  setHTML($("#adminTop"), `<div class="section-head"><h2>Could be given to someone else</h2>
+    <p>Reserved but never touched in the last ${w} (history starts when this dashboard starts).</p></div>
+    <div class="panel tablewrap">${s.reclaim.length ? `<table><thead><tr><th>Bucket</th><th class="r">CPU reserved</th><th class="r">Peak used</th><th class="r">Idle CPU</th>
+    <th class="r">Memory reserved</th><th class="r">Peak used</th><th class="r">Idle memory</th><th class="r">Pods</th></tr></thead><tbody>` +
+    s.reclaim.map(r => `<tr><td><button class="link" data-id="${esc(r.id)}">${esc(r.id)}</button></td><td class="r">${cores(r.cpu_req)}</td><td class="r dim">${cores(r.peak_cpu)}</td>
+      <td class="r"><b>${cores(r.idle_cpu)}</b></td><td class="r">${mem(r.mem_req)}</td><td class="r dim">${mem(r.peak_mem)}</td><td class="r"><b>${mem(r.idle_mem)}</b></td><td class="r">${r.running}</td></tr>`).join("") +
+    `</tbody></table>` : `<p class="note" style="margin:0;padding:18px">Nothing is holding more than it uses right now.</p>`}</div>`);
+  setHTML($("#adminBottom"), `<div class="section-head"><h2>Nodes</h2><p>Live load against what each machine can schedule.</p></div>
+    <div class="panel tablewrap"><table><thead><tr><th>Node</th><th>Status</th><th class="r">CPU used</th><th class="r">CPU reserved</th><th class="r">Cores</th>
+    <th class="r">Memory used</th><th class="r">Memory reserved</th><th class="r">Memory</th><th class="r">Pods</th><th>GPU</th></tr></thead><tbody>` +
+    s.nodes.map(n => `<tr><td><button class="link" data-id="node:${esc(n.name)}">${esc(n.name)}</button> <span class="dim" style="color:var(--muted)">${esc(n.roles.join(", "))}</span></td>
+      <td class="${n.ready ? "" : "bad"}">${n.ready ? "Ready" : "Not responding"}</td>
+      <td class="r ${n.cpu / n.cpu_cap > .85 ? "bad" : ""}">${n.ready ? cores(n.cpu) + " · " + pct(n.cpu, n.cpu_cap).toFixed(0) + "%" : "—"}</td><td class="r dim">${cores(n.cpu_req)}</td><td class="r">${n.cpu_cap}</td>
+      <td class="r ${n.mem / n.mem_cap > .85 ? "bad" : ""}">${n.ready ? mem(n.mem) + " · " + pct(n.mem, n.mem_cap).toFixed(0) + "%" : "—"}</td><td class="r dim">${mem(n.mem_req)}</td><td class="r">${mem(n.mem_cap)}</td>
+      <td class="r">${n.pods}</td><td class="dim">${esc(n.gpu.replace(/-/g, " "))}</td></tr>`).join("") + `</tbody></table></div>`);
+}
+
+/* ---------- history: charts, profile and cluster views ---------- */
+const RANGES = [["1h", "1 hour"], ["6h", "6 hours"], ["24h", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["all", "All time"]];
+let histRange = "24h", histTimer = null, histSeq = 0, histFirst = false;
+try { histRange = localStorage.getItem("cw_range") || "24h"; } catch (e) {}
+const day = t => new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short", year: "numeric"});
+const stamp = (t, long) => new Date(t * 1000).toLocaleString(undefined, long
+  ? {day: "numeric", month: "short", hour: "2-digit", minute: "2-digit"} : {hour: "2-digit", minute: "2-digit"});
+const dur = m => m >= 2880 ? (m / 1440).toFixed(1) + " days" : m >= 120 ? (m / 60).toFixed(1) + " hours" : m + " min";
+
+function niceMax(v) {
+  if (!(v > 0)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v))), n = v / p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 4 ? 4 : n <= 5 ? 5 : 10) * p;
+}
+// One measure per chart. pts rows: [ts, ...]; `used` and `res` are column indexes, `peak` optional.
+function drawChart(box, pts, o) {
+  const have = pts.filter(p => p[o.used] !== null);
+  if (have.length < 2) { box.innerHTML = `<div class="emptyplot">Not enough recorded yet for this period — the chart fills in as time passes.</div>`; return; }
+  const W = Math.max(320, box.clientWidth), H = 190, L = 52, R = 8, T = 10, B = 24;
+  const t0 = pts[0][0], t1 = pts[pts.length - 1][0] || t0 + 1;
+  const unit = o.unit || 1, top = niceMax(Math.max(...have.map(p => Math.max(p[o.used], p[o.res] || 0))) * 1.05 / unit) * unit;
+  const x = t => L + (t - t0) / Math.max(1, t1 - t0) * (W - L - R), y = v => T + (1 - v / top) * (H - T - B);
+  const path = (col, area) => {
+    let d = "", run = [];
+    const close = () => {
+      if (!run.length) return;
+      d += run.map((p, i) => (i ? "L" : "M") + x(p[0]).toFixed(1) + " " + y(p[col]).toFixed(1)).join("");
+      if (area) d += `L${x(run[run.length - 1][0]).toFixed(1)} ${y(0)}L${x(run[0][0]).toFixed(1)} ${y(0)}Z`;
+      run = [];
+    };
+    for (const p of pts) p[col] === null ? close() : run.push(p);
+    close();
+    return d;
+  };
+  const longSpan = t1 - t0 > 86400 * 1.5;
+  const ticks = [0, 1, 2, 3, 4].map(i => t0 + (t1 - t0) * i / 4);
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(o.label)} over time">
+    ${[0, .5, 1].map(f => `<line class="gridl" x1="${L}" x2="${W - R}" y1="${y(top * f)}" y2="${y(top * f)}"/>
+      <text class="ax" x="${L - 8}" y="${y(top * f) + 4}" text-anchor="end">${esc(o.axis(top * f))}</text>`).join("")}
+    ${ticks.map((t, i) => `<text class="ax" x="${x(t)}" y="${H - 5}" text-anchor="${i === 0 ? "start" : i === 4 ? "end" : "middle"}">${esc(longSpan ? new Date(t * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"}) : stamp(t))}</text>`).join("")}
+    <path class="area" d="${path(o.used, true)}"/><path class="res" d="${path(o.res)}"/><path class="used" d="${path(o.used)}"/>
+    <line class="cross" y1="${T}" y2="${H - B}"/><circle class="pt" r="4.5"/>
+    <rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg><div class="tip"></div>`;
+  const svg = $("svg", box), cross = $(".cross", box), pt = $(".pt", box), tip = $(".tip", box);
+  const move = e => {
+    const r = svg.getBoundingClientRect(), t = t0 + ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * (t1 - t0);
+    let best = null;
+    for (const p of have) if (!best || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+    const px = x(best[0]);
+    cross.setAttribute("x1", px); cross.setAttribute("x2", px); cross.style.display = "block";
+    pt.setAttribute("cx", px); pt.setAttribute("cy", y(best[o.used])); pt.style.display = "block";
+    tip.innerHTML = `${esc(stamp(best[0], true))}<br><b>${esc(o.fmt(best[o.used]))}</b> used` +
+      (o.peak !== undefined ? ` · peak ${esc(o.fmt(best[o.peak]))}` : "") + `<br>${esc(o.fmt(best[o.res]))} reserved`;
+    tip.style.display = "block";
+    const left = px / W * r.width;
+    tip.style.left = Math.max(0, Math.min(r.width - tip.offsetWidth, left > r.width / 2 ? left - tip.offsetWidth - 12 : left + 12)) + "px";
+  };
+  svg.addEventListener("pointermove", move);
+  svg.addEventListener("pointerleave", () => { cross.style.display = pt.style.display = tip.style.display = "none"; });
+}
+
+function histShell(sinceText) {
+  return `<div class="ranges"><div class="seg" role="group" aria-label="Period">${RANGES.map(([k, l]) =>
+    `<button data-range="${k}" aria-pressed="${k === histRange}">${l}</button>`).join("")}</div><span class="since">${sinceText}</span></div>
+    <p class="note" id="hNote" style="margin:-4px 0 14px" hidden></p>
+    <div class="facts" id="hFacts"></div>
+    <div class="chartbox"><h3>CPU <span><i class="key"></i>used</span><span><i class="key res"></i>reserved</span></h3><div class="plot" id="hCpu"></div></div>
+    <div class="chartbox"><h3>Memory <span><i class="key"></i>used</span><span><i class="key res"></i>reserved</span></h3><div class="plot" id="hMem"></div></div>
+    <div id="hTop"></div>`;
+}
+const fact = (k, v, s) => `<div class="tile"><h4>${k}</h4><div class="v num">${v}</div><div class="s num">${s}</div></div>`;
+
+async function loadHistory() {
+  const id = openBucket, seq = ++histSeq;
+  if (!id) return;
+  let d;
+  try {
+    const r = await fetch(`/api/history?bucket=${encodeURIComponent(id)}&range=${histRange}${histFirst ? "&open=1" : ""}`, {cache: "no-store"});
+    histFirst = false;
+    if (r.status === 401) return poll();
+    if (!r.ok) return;
+    d = await r.json();
+  } catch (e) { return; }
+  if (seq !== histSeq || id !== openBucket || !$("#hFacts")) return;
+  const s = d.summary, cluster = id === "_cluster";
+  if (!s) { $("#hFacts").innerHTML = ""; $("#hCpu").innerHTML = $("#hMem").innerHTML = `<div class="emptyplot">Nothing recorded yet.</div>`; return; }
+  // Say so when the chosen period reaches back further than the recording does.
+  const firstPt = d.points.find(p => p[1] !== null), began = firstPt ? firstPt[0] : d.recording_since;
+  const short = s.asked_from === null ? s.to - began < 86400 : began - s.asked_from > Math.max(600, d.step * 2);
+  $("#hNote").hidden = !short;
+  if (short) $("#hNote").innerHTML = `<strong>Recording ${cluster ? "" : "for this one "}began ${esc(stamp(began, true))}</strong>, so that is as far back as any period can show yet. ` +
+    `Longer periods fill in as the dashboard keeps running; usage from before then was never stored anywhere.`;
+  $("#hFacts").innerHTML =
+    fact("CPU used", cores(s.core_hours) + " core-hours", `average ${cores(s.avg_cpu)} cores`) +
+    fact("Peak CPU", cores(s.peak_cpu) + " cores", "highest reading in the period") +
+    fact("Memory", mem(s.avg_mem) + " average", `peak ${mem(s.peak_mem)}`) +
+    (cluster ? fact("Recorded", dur(s.recorded_minutes), `since ${esc(stamp(s.from, true))}`)
+             : fact("Active", s.active_pct.toFixed(0) + "% of the time", `out of ${dur(s.recorded_minutes)} recorded`));
+  drawChart($("#hCpu"), d.points, {used: 1, peak: 2, res: 4, label: "CPU", fmt: v => cores(v) + " cores", axis: v => v >= 10 ? v.toFixed(0) : String(+v.toFixed(2))});
+  drawChart($("#hMem"), d.points, {used: 3, res: 5, label: "Memory", fmt: mem, axis: mem, unit: 2 ** 30});
+  const total = d.top.reduce((a, r) => a + r.core_hours, 0);
+  $("#hTop").innerHTML = cluster && d.top.length ? `<div class="chartbox"><h3>Who used the most in this period</h3></div>
+    <div class="tablewrap" style="margin:0 -18px -16px"><table><thead><tr><th>Bucket</th><th class="r">Core-hours</th><th class="r">Share</th>
+    <th class="r">Peak CPU</th><th class="r">Average memory</th><th class="r">Active</th></tr></thead><tbody>` +
+    d.top.map(r => `<tr><td><button class="link" data-id="${esc(r.id)}">${esc(r.id === "platform" ? "Cluster services" : r.id)}</button></td>
+      <td class="r"><b>${cores(r.core_hours)}</b></td><td class="r dim">${total ? (r.core_hours / total * 100).toFixed(0) : 0}%</td>
+      <td class="r">${cores(r.peak_cpu)}</td><td class="r dim">${mem(r.avg_mem)}</td><td class="r dim">${r.active_pct.toFixed(0)}%</td></tr>`).join("") +
+    `</tbody></table></div>` : "";
+}
+
+function openDialog(id, title, sinceText) {
+  openBucket = id; histFirst = true;
+  $("#dTitle").textContent = title;
+  $("#dBody").innerHTML = histShell(sinceText) + `<div id="dLive"></div>`;
+  const e = entity(id);
+  if (e && e.kind === "node") {
+    const n = e.spec, g = e.gpuInfo;
+    $("#dBody").insertAdjacentHTML("afterbegin", `<div class="chartbox"><h3>Specifications</h3></div><div class="facts">` +
+      fact("Processor", n.cpu_cap + " cores", esc(n.arch)) +
+      fact("Memory", mem(n.mem_cap), "usable by workloads") +
+      fact("GPU", n.gpu ? esc(n.gpu.replace(/-/g, " ").replace(/^NVIDIA /, "")) : "None", n.gpu ? `${mem(n.gpu_mem)} VRAM` + (g ? ` · ${g.temp.toFixed(0)}°C · ${g.power} W` : "") : "CPU only") +
+      fact("Disk", n.disk ? mem(n.disk) : "—", `room for ${n.pod_cap} pods`) +
+      fact("System", esc(n.os), "kernel " + esc(n.kernel)) +
+      fact("Kubernetes", esc(n.kubelet.split("+")[0]), `${n.roles.length ? "control plane" : "worker"} · joined ${esc(day(n.since))}`) +
+      `</div><div class="chartbox"><h3>Usage over time</h3></div>`);
+  }
+  if (!$("#detail").open) $("#detail").showModal();
+  $("#dBody").scrollTop = 0;
+  clearInterval(histTimer);
+  histTimer = setInterval(loadHistory, 60000);
+  loadHistory();
+}
+function showCluster() {
+  openDialog("_cluster", (state ? state.cluster_name : "Cluster") + " — usage over time", "All buckets together, as measured on the nodes.");
+}
+function showBucket(id) {
+  const b = entity(id);
+  if (!b || !canOpen(b)) return;
+  const name = b.kind === "platform" ? "Cluster services" : b.name;
+  openDialog(id, name, b.kind === "node" ? (b.ready ? `Using ${pct(b.cpu, b.cap_cpu).toFixed(0)}% of its CPU and ${pct(b.mem, b.quota_mem).toFixed(0)}% of its memory right now.` : "Not responding.")
+    : [((state.emails && state.emails[b.id]) || []).map(esc).join(", "), b.since ? `On the cluster since ${esc(day(b.since))}.` : ""].filter(Boolean).join(" · "));
+  renderLive();
+}
+// The part of an open profile that follows the live poll (admins only: the pods).
+function renderLive() {
+  const el = $("#dLive"), b = openBucket && entity(openBucket);
+  if (!el || !b) return;
+  if (!b.pods) { el.innerHTML = ""; return; }
+  const ownerMail = state && state.admin && b.kind !== "node" && !b.cluster ? ((state.emails || {})[b.id] || [])[0] : "";
+  setHTML(el, `<div class="chartbox"><h3>Right now</h3>${ownerMail ? `<p style="margin-top:8px"><button class="btn" data-adminwork="${esc(ownerMail)}">Run or stop this person's work</button> <span class="dim" style="font-size:13px">${esc(ownerMail)}</span></p>` : ""}</div><div class="facts">` +
+    fact("CPU now", cores(b.cpu) + " cores", `reserved ${cores(b.cpu_req)}`) +
+    fact("Memory now", mem(b.mem), `reserved ${mem(b.mem_req)}`) +
+    (b.kind === "node" ? fact("Pods", b.pods.length, b.ready ? "scheduled on this node" : "node not responding")
+      : fact("Allowance", b.cap_cpu ? cores(b.cap_cpu) + " cores" : "No ceiling", b.quota_mem ? mem(b.quota_mem) + " memory" : (b.unbounded ? b.unbounded + " pods without a CPU limit" : "pod limits only"))) +
+    fact("Namespaces", b.namespaces.length, esc(b.namespaces.slice(0, 4).join(", ")) + (b.namespaces.length > 4 ? "…" : "")) + `</div>` +
+    (b.pods.length ? `<div class="tablewrap" style="margin:0 -18px -16px"><table><thead><tr><th>Process</th><th>Owner</th><th>Type</th><th>State</th><th class="r">CPU</th><th class="r">Reserved</th><th class="r">Limit</th>
+    <th class="r">Memory</th><th class="r">Reserved</th><th class="r">Limit</th><th class="r">GPU</th><th class="r">Restarts</th><th class="r">Age</th><th>Node</th><th>Image</th></tr></thead><tbody>` +
+    b.pods.map(p => `<tr><td><b>${esc(p.name)}</b><br><span style="color:var(--muted);font-size:12px">${esc(p.ns)}${p.owner ? " · " + esc(p.owner) : ""}</span></td>
+      <td>${p.bucket ? `<button class="link" data-id="${esc(p.bucket)}">${esc(p.bucket)}</button>` : esc(p.ns)}<br><span style="color:var(--muted);font-size:12px">${esc(p.bucket_kind || "")}${(state.emails && state.emails[p.bucket] && state.emails[p.bucket][0]) ? " · " + esc(state.emails[p.bucket][0]) : ""}</span></td>
+      <td class="dim">${(p.owner || "").split("/")[0] || "Pod"}</td>
+      <td class="${p.phase === "Running" ? "dim" : p.phase === "Pending" ? "warn" : "bad"}">${esc(p.phase)}</td>
+      <td class="r ${p.cpu_lim && p.cpu >= p.cpu_lim * .95 ? "bad" : ""}"><b>${cores(p.cpu)}</b></td><td class="r dim">${p.cpu_req ? cores(p.cpu_req) : "—"}</td><td class="r dim">${p.cpu_lim ? cores(p.cpu_lim) : "none"}</td>
+      <td class="r"><b>${mem(p.mem)}</b></td><td class="r dim">${p.mem_req ? mem(p.mem_req) : "—"}</td><td class="r dim">${p.mem_lim ? mem(p.mem_lim) : "none"}</td>
+      <td class="r">${p.gpu ? p.gpu + (p.gpu_mem ? " · " + mem(p.gpu_mem) : "") : "—"}</td><td class="r ${p.restarts > 5 ? "warn" : "dim"}">${p.restarts}</td><td class="r dim">${age(p.age)}</td>
+      <td class="dim">${esc(p.node)}</td><td class="wraps">${esc(p.image)}</td></tr>`).join("") + `</tbody></table></div>`
+    : `<p class="note">Nothing is running here right now.</p>`));
+}
+
+function render(s) {
+  if (s.me) { $("#who").textContent = s.me.name ? `${s.me.name} · ${s.me.email}` : s.me.email; $("#who").hidden = $("#authBtn").hidden = false; }
+  if (s.clusters) renderSwitch(s);
+  if (s.peer_down) {  // a peer cluster we can't reach right now
+    if (built) { $("#app").innerHTML = ""; built = false; }
+    cards.clear(); state = null;
+    if ($("#peerHold")) $("#peerHold").innerHTML = "";
+    $("#app").innerHTML = `<div class="peerdown"><h2>${esc(s.peer_name || "That cluster")} has not sent any readings yet</h2>
+      <p>Its dashboard is not answering${s.error ? ": " + esc(s.error) : ""}. There are no earlier readings to show. It is monitored independently, so the other clusters are not affected, and it will show again as soon as it is back.</p>
+      <p style="margin-top:14px"><button class="btn" onclick="currentCluster='';poll()">Back</button></p></div>`;
+    $("#live").hidden = true; return;
+  }
+  if (!s.ready) { state = null; return; }
+  if (s.needs_name) return nameScreen(s);
+  const key = x => x ? x.me.email + "|" + x.admin + "|" + x.me.buckets.join(",") : "";
+  if (key(state) !== key(s)) { cards.forEach(el => el.remove()); cards.clear(); }
+  if (!state || !built) { built = false; }
+  state = s;
+  if (!built) skeleton();
+  document.title = "NST Cluster";
+  $("#title").textContent = "NST Cluster";
+  $("#role").textContent = s.admin ? "admin" : "member";
+  $("#role").classList.toggle("admin", s.admin);
+  $("#who").textContent = s.me.name ? `${s.me.name} · ${s.me.email}` : s.me.email;
+  $("#who").hidden = $("#role").hidden = $("#authBtn").hidden = $("#live").hidden = false;
+  const ghNote = s.me.github_on && !$("#ghWait") ? `<div class="banner" style="border-left-color:var(--line)">${githubBox(s.me)}</div>` : null;
+  if (ghNote !== null && !$("#ghHold")) { const hold = document.createElement("div"); hold.id = "ghHold"; $("#banner").after(hold); }
+  if (ghNote !== null && $("#ghHold")) $("#ghHold").innerHTML = ghNote.replace('style="border-top:1px solid var(--line);padding-top:12px"', "");
+  $("#banner").innerHTML = !s.admin && !s.me.buckets.length && !hasAccount ? `<div class="banner"><b>Your address is not linked to a namespace yet.</b> You can see how busy the cluster and its nodes are. If you already had a namespace before this page existed, ask an admin to link ${esc(s.me.email)} to it.</div>` : "";
+  if (!s.admin && (view === "user" || view === "project")) view = "all";
+  // a cluster that has stopped answering: keep showing its last readings, and say since when and why
+  const lost = (s.clusters || []).filter(c => !c.self && c.ok === false && c.has_data && (s.all || c.id === s.cluster_id || (s.peer && c.id === currentCluster)));
+  if (!$("#peerHold")) { const h = document.createElement("div"); h.id = "peerHold"; $("#banner").before(h); }
+  setHTML($("#peerHold"), lost.map(c => `<div class="banner" style="border-left-color:var(--danger)"><b>${esc(c.name)} stopped answering ${c.last ? esc(age(Math.max(0, Math.round(Date.now() / 1000 - c.last)))) + " ago" : ""}.</b>
+    What you see for it ${s.all ? "in these totals " : ""}is its last reading${c.last ? ", taken " + esc(stamp(c.last, true)) : ""}; it updates by itself when the cluster is back.
+    <br>Likely cause: ${esc(c.reason || "not known yet")}.${c.status ? ` <span class="dim">(last check: HTTP ${c.status})</span>` : ""}</div>`).join(""));
+  assignColors(s.buckets);
+  renderTools(s); renderOverview(s); renderBuckets(s); renderAdmin(s); renderPeople(); renderMine();
+  if (openBucket && $("#detail").open) renderLive();
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state" + (currentCluster ? "?cluster=" + encodeURIComponent(currentCluster) : ""), {cache: "no-store"});
+    if (r.status === 401) return signInScreen(await r.json());
+    if (r.ok) { render(await r.json()); lastFetch = Date.now(); offline(0); }
+    else offline(r.status);
+  } catch (e) { offline(-1); /* keep showing the last snapshot; the header says how old it is */ }
+}
+// This dashboard itself stopped answering: keep the last readings on screen, say why, and point to the other cluster.
+let misses = 0, missSince = 0;
+function offline(code) {
+  let bar = $("#offlineBar");
+  if (!code) { misses = 0; if (bar) bar.remove(); return; }
+  if (!misses++) missSince = Date.now();
+  if (misses < 5) return;
+  let others = [];
+  try { others = JSON.parse(localStorage.getItem("cw_clusters") || "[]").filter(c => !c.self && /^https:\/\//.test(c.url || "")); } catch (e) {}
+  const why = code === -1 ? "no connection to it (your network, or the cluster's tunnel)"
+    : code === 403 || code === 429 ? `it refused the request (HTTP ${code}): usually Cloudflare blocking or rate-limiting`
+    : code >= 500 ? `HTTP ${code}: usually the cluster's tunnel, its control node or the dashboard itself is down or restarting` : `HTTP ${code}`;
+  if (!bar) { bar = document.createElement("div"); bar.id = "offlineBar"; bar.className = "banner"; bar.style.cssText = "border-left-color:var(--danger);position:sticky;top:0;z-index:5"; (document.querySelector("main") || document.body).prepend(bar); }
+  bar.innerHTML = `<b>This dashboard stopped answering at ${esc(new Date(missSince).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}))}.</b> What is on screen is its last reading. Likely cause: ${esc(why)}. It reconnects by itself.` +
+    others.map(c => ` <a class="btn" href="${esc(c.url)}" style="margin-left:8px">Open ${esc(c.name)}</a>`).join("") +
+    (others.length ? `<br><span class="dim">The other cluster's page also shows the last readings it received from this one.</span>` : "");
+}
+function tick() {
+  if (!state) return;
+  const base = state.peer ? (state.peer_age || 0) : Math.max(0, Math.round(Date.now() / 1000 - state.ts));
+  const old = base + (state.peer ? Math.round((Date.now() - lastFetch) / 1000) : 0);
+  const stale = old > 60 || Date.now() - lastFetch > 30000;
+  $("#live").classList.toggle("stale", stale);
+  $("#liveText").textContent = stale ? `not updating · last reading ${age(old)} ago` : old <= 4 ? "live" : `live · ${old}s ago`;
+  $("#live").title = "Checked every 2 seconds. The cluster itself produces a new usage reading about every 15 seconds.";
+}
+setInterval(poll, 2000); setInterval(tick, 1000); poll();
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+
+document.addEventListener("input", e => {
+  if (e.target.id === "q") { query = e.target.value; if (state) renderBuckets(state); }
+});
+document.addEventListener("click", e => {
+  const c = e.target.closest("#clusterSwitch button");
+  if (c) { currentCluster = c.dataset.cluster; built = false; cards.clear(); if ($("#detail").open) $("#detail").close(); $("#app").innerHTML = '<div class="loading">Loading…</div>'; poll(); }
+});
+document.addEventListener("click", e => {
+  const rg = e.target.closest("[data-range]");
+  if (rg) {
+    histRange = rg.dataset.range;
+    try { localStorage.setItem("cw_range", histRange); } catch (err) {}
+    document.querySelectorAll("[data-range]").forEach(x => x.setAttribute("aria-pressed", String(x === rg)));
+    loadHistory();
+    return;
+  }
+  if (e.target.id === "clusterHist") return showCluster();
+  const v = e.target.closest(".seg button[data-view]");
+  if (v) {
+    view = v.dataset.view;
+    try { localStorage.setItem("cw_view", view); } catch (err) {}
+    if (state) { renderTools(state); renderBuckets(state); }
+    return;
+  }
+  const t = e.target.closest("[data-id]");
+  if (t && (t.classList.contains("link") || t.classList.contains("e")) && t.tagName === "BUTTON") showBucket(t.dataset.id);
+});
+$("#dClose").onclick = () => { $("#detail").close(); };
+$("#detail").addEventListener("close", () => { openBucket = null; clearInterval(histTimer); });
+$("#authBtn").onclick = async () => {
+  await fetch("/api/logout", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  if ($("#detail").open) $("#detail").close();
+  poll();
+};
+
+/* ---------- sign in with an e-mailed code ---------- */
+let signEmail = "";
+const post = (url, body) => fetch(url, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+let ghSignError = "", ghPending = null;
+function signInScreen(info) {
+  state = null; built = false; cards.clear(); peopleAt = 0; mineAt = 0; hasAccount = false;
+  if ($("#detail").open) $("#detail").close();
+  $("#title").textContent = info.cluster_name || "Cluster Watch";
+  $("#who").hidden = $("#role").hidden = $("#authBtn").hidden = $("#live").hidden = true;
+  if ($("#signin")) return;  // already showing; do not wipe what is being typed
+  const doms = (info.domains || []).map(d => "@" + d).join(" or ");
+  const mailForm = (label) => `<label>${label}<input type="email" id="siEmail" autocomplete="email" required ${ghPending ? "autofocus" : ""}></label>
+    <div class="err" id="siErr"></div>
+    <div class="rowb"><span></span><button class="btn primary">Send code</button></div>`;
+  // GitHub comes first. The institute e-mail is asked for once, when we do not know this GitHub account yet.
+  $("#app").innerHTML = ghPending ? `<form class="panel signin" id="signin">
+      <h2>${ghPending.stale ? "Confirm your e-mail again" : "One more step, only this once"}</h2>
+      <p>You are signed in to GitHub as <b style="color:var(--ink)">@${esc(ghPending.login)}</b>. ${ghPending.stale
+        ? `It has been more than ${ghPending.stale} days since your institute address was last confirmed. Confirm it with a code and GitHub alone works again.`
+        : `Now confirm your institute e-mail${doms ? ` (${esc(doms)})` : ""}: we send a 6-digit code to it. After this, GitHub alone signs you in on both clusters.`}</p>
+      ${(ghPending.old || []).length ? `<p style="margin-top:8px"><b style="color:var(--ink)">Welcome back.</b> Your earlier work on this cluster (${ghPending.old.map(esc).join(", ")}) will be attached to you.</p>` : ""}
+      ${mailForm("Institute e-mail address")}</form>`
+    : info.github ? `<form class="panel signin" id="signin">
+      <h2>Sign in</h2>
+      <p>New or returning, start with GitHub. One sign-up works for both clusters.</p>
+      <a class="btn primary" href="/api/login/github" style="display:block;text-align:center;text-decoration:none;margin-top:14px">Continue with GitHub</a>
+      <div class="err" id="ghSignErr" style="margin-top:8px">${esc(ghSignError)}</div>
+      <details style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"><summary style="cursor:pointer;font-size:14px">GitHub not working? Sign in with your e-mail instead</summary>
+        <p style="font-size:13px;margin:8px 0">We send a 6-digit code to your institute address${doms ? ` (${esc(doms)})` : ""}.</p>
+        ${mailForm("E-mail address")}</details></form>`
+    : `<form class="panel signin" id="signin">
+      <h2>Sign in</h2>
+      <p>Use your institution e-mail${doms ? ` (${esc(doms)})` : ""}. We send a 6-digit code to it — no password.</p>
+      ${mailForm("E-mail address")}</form>`;
+  $("#signin").onsubmit = async e => {
+    e.preventDefault();
+    signEmail = $("#siEmail").value.trim().toLowerCase();
+    if (!signEmail) return;
+    const r = await post("/api/login/request", {email: signEmail}), d = await r.json().catch(() => ({}));
+    if (!r.ok && r.status !== 429) { $("#siErr").textContent = d.error || "Could not send the code."; return; }
+    codeScreen(r.status === 429 ? d.error : "");
+  };
+}
+/* ---------- people who used the cluster before: attach their existing work via GitHub, once ---------- */
+function githubBox(me) {
+  if (!me.github_on) return "";
+  if (me.github) return `<p style="font-size:13px;color:var(--muted)">GitHub account <b style="color:var(--ink)">@${esc(me.github)}</b> is connected: next time, press <b>Sign in with GitHub</b> — no code needed.${me.buckets.length ? " You own " + me.buckets.map(esc).join(", ") + "." : ""}</p>`;
+  return `<div id="ghBox" style="border-top:1px solid var(--line);padding-top:12px">
+    <p style="font-size:14px"><b style="color:var(--ink)">Skip the code next time.</b> Connect your GitHub account once, and from then on you sign in with one click on <b>Sign in with GitHub</b>. If you used the cluster before, your earlier work is attached to this e-mail at the same time.</p>
+    <p style="margin-top:8px"><button type="button" class="btn" id="ghStart">Connect GitHub</button> <span class="err" id="ghErr"></span></p></div>`;
+}
+let ghTimer = null;
+// Back from GitHub: finish the link from this page, where the dashboard knows who is signed in.
+(async () => {
+  if (!location.hash.startsWith("#gh=")) return;
+  const [code, st] = location.hash.slice(4).split("~");
+  history.replaceState(null, "", location.pathname);
+  if (!st) return alert("GitHub was not connected: it was cancelled or refused. You can try again from the page.");
+  let signing = false;
+  try { signing = atob(st.split(".")[0].replace(/-/g, "+").replace(/_/g, "/")).startsWith("~login|"); } catch (e) {}
+  if (signing) {  // signing in with a GitHub account connected earlier
+    const r = await post("/api/login/github/finish", {code, state: st}), d = await r.json().catch(() => ({}));
+    if (r.ok && d.need_email) { ghPending = d; if ($("#signin")) $("#signin").remove(); return poll(); }
+    if (r.ok) return location.reload();
+    ghSignError = d.error || "GitHub sign-in did not work. Try again, or use your e-mail below.";
+    if ($("#ghSignErr")) $("#ghSignErr").textContent = ghSignError;
+    return;
+  }
+  const r = await post("/api/me/github/finish", {code, state: st}), d = await r.json().catch(() => ({}));
+  alert(r.ok ? `GitHub account @${d.login} is now linked. ` + (d.buckets.length ? "Your existing work is attached: " + d.buckets.join(", ") + "." : "No existing namespace is recorded under that account. An admin can attach one by hand if you have one.")
+    : r.status === 401 ? "Sign in here first, then press Connect GitHub again." : d.error || "GitHub could not be connected. Try again.");
+  mineAt = 0; if (state) poll();
+})();
+document.addEventListener("click", async e => {
+  if (e.target.id !== "ghStart") return;
+  const box = $("#ghBox"), r = await post("/api/me/github/start", {}), d = await r.json().catch(() => ({}));
+  if (!r.ok) { $("#ghErr").textContent = d.error || "Could not start."; return; }
+  if (d.go) { location.href = d.go; return; }  // sign in on GitHub and come straight back
+  box.innerHTML = `<p style="font-size:14px">1. Open <a href="${esc(d.url)}" target="_blank" rel="noopener" style="color:var(--ink);font-weight:600">${esc(d.url.replace("https://", ""))}</a> &nbsp; 2. Enter this code and approve:</p>
+    <p style="font:650 26px/1.4 ui-monospace,Menlo,monospace;letter-spacing:.12em;color:var(--ink);margin:6px 0">${esc(d.code)}</p>
+    <p style="font-size:13px;color:var(--muted)" id="ghWait">Waiting for you to approve on GitHub…</p>`;
+  clearInterval(ghTimer);
+  ghTimer = setInterval(async () => {
+    if (!$("#ghWait")) return clearInterval(ghTimer);
+    const pr = await post("/api/me/github/poll", {}), pd = await pr.json().catch(() => ({}));
+    if (pd.waiting) return;
+    clearInterval(ghTimer);
+    if (!pr.ok) { box.innerHTML = `<p class="err">${esc(pd.error || "It did not work.")}</p><p style="margin-top:8px"><button type="button" class="btn" id="ghStart">Try again</button> <span class="err" id="ghErr"></span></p>`; return; }
+    box.innerHTML = `<p style="font-size:14px"><b style="color:var(--ink)">@${esc(pd.login)} linked.</b> ${pd.buckets.length ? "Your existing work is now attached: " + pd.buckets.map(esc).join(", ") + "." : "No existing namespace is recorded under that account. An admin can attach one by hand if you have one."}</p>`;
+    mineAt = 0; if (state) poll();
+  }, Math.max(5, d.interval) * 1000 + 500);
+});
+
+function nameScreen(s) {
+  state = null; built = false; cards.clear();
+  $("#title").textContent = s.cluster_name;
+  $("#who").textContent = s.me.email;
+  $("#who").hidden = $("#authBtn").hidden = false; $("#role").hidden = $("#live").hidden = true;
+  if ($("#naming")) return;
+  const needGh = s.me.github_required && !s.me.github;
+  $("#app").innerHTML = needGh ? `<div class="panel signin" id="naming">
+    <h2>Step 1 of 2: connect GitHub</h2>
+    <p>Signing up takes both your institute e-mail, which you have just confirmed, and a GitHub account. Your GitHub username becomes your name on the cluster. After this you can sign in with either one: GitHub is one click with no code, and e-mail still works if GitHub is ever down.</p>
+    <div id="ghBox"><p style="margin-top:12px"><button type="button" class="btn primary" id="ghStart">Connect GitHub</button> <span class="err" id="ghErr"></span></p></div>
+    <p style="font-size:13px;margin-top:12px">No GitHub account yet? <a href="https://github.com/signup" target="_blank" rel="noopener" style="color:var(--ink)">Create one</a>, then come back and press the button.</p></div>`
+  : `<form class="panel signin" id="naming">
+    <h2>${s.me.github_required ? "Step 2 of 2: pick a short name" : "Pick a short name"}</h2>
+    ${s.me.github_required ? `<p>Your GitHub username <b style="color:var(--ink)">@${esc(s.me.github || "")}</b> could not be used as your name here: someone already has it, or it does not fit the rules below. Choose another.</p>` : ""}
+    <p>This is how you appear on the cluster${s.me.admin ? "" : ", and it becomes the name of your namespace"}. Keep it short and recognisable — you choose it once.</p>
+    <label>Name<input id="nmName" required minlength="3" maxlength="20" pattern="[a-z][a-z0-9\\-]{1,18}[a-z0-9]" placeholder="for example: anshu or priya-k" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></label>
+    <p style="font-size:13px">3 to 20 lowercase letters, digits or dashes. Your e-mail address stays on record next to it.</p>
+    <div class="err" id="nmErr"></div>
+    <div class="rowb"><span></span><button class="btn primary">Continue</button></div>
+    ${githubBox(s.me)}</form>`;
+  if (needGh) return;
+  $("#nmName").addEventListener("input", e => { e.target.value = e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""); });
+  $("#naming").onsubmit = async e => {
+    e.preventDefault();
+    const r = await post("/api/me/name", {name: $("#nmName").value});
+    if (!r.ok) { $("#nmErr").textContent = (await r.json().catch(() => ({}))).error || "Could not save the name."; return; }
+    $("#app").innerHTML = `<div class="loading">Reading the cluster…</div>`;
+    poll();
+  };
+}
+function codeScreen(note) {
+  $("#app").innerHTML = `<form class="panel signin" id="signin">
+    <h2>Enter your code</h2>
+    <p>We sent a 6-digit code to <b style="color:var(--ink)">${esc(signEmail)}</b>. It expires in 10 minutes.</p>
+    <label>Code<input class="code" id="siCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required autofocus></label>
+    <div class="err" id="siErr">${esc(note || "")}</div>
+    <div class="rowb"><button type="button" class="btn" id="siBack">Use another address</button><button class="btn primary">Sign in</button></div></form>`;
+  $("#siBack").onclick = () => { $("#signin").remove(); poll(); };
+  $("#signin").onsubmit = async e => {
+    e.preventDefault();
+    const r = await post("/api/login/verify", {email: signEmail, code: $("#siCode").value}), d = await r.json().catch(() => ({}));
+    if (!r.ok) { $("#siErr").textContent = d.error || "Sign in failed."; return; }
+    ghPending = null;
+    if (d.github_error) alert(d.github_error);
+    $("#app").innerHTML = `<div class="loading">Reading the cluster…</div>`;
+    poll();
+  };
+}
+
+/* ---------- members: my namespace, my quota, asking for more ---------- */
+let mineAt = 0, hasAccount = false;
+let gpuUnit = 0;
+const reqLine = r => `${cores(r.cpu)} cores, ${r.mem_gi} GiB${r.gpu ? ", " + (gpuUnit ? r.gpu * gpuUnit / 1000 + " GB of GPU" : r.gpu + " GPU") : ""} for ${r.days} day${r.days === 1 ? "" : "s"}`;
+async function renderMine(force) {
+  const box = $("#mine");
+  if (!box || !state) return;
+  if (!force && (Date.now() - mineAt < 30000 || box.contains(document.activeElement) || box.querySelector("#runForm.dirty"))) return;
+  mineAt = Date.now();
+  let d;
+  try { const r = await fetch("/api/me", {cache: "no-store"}); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
+  const a = d.account; gpuUnit = d.gpu_unit_mib || 0;
+  hasAccount = !!a;
+  if (!a) { box.innerHTML = ""; return; }
+  const open = $("#askBox") && $("#askBox").open, q = d.quota, plan = d.mode !== "live";
+  let head;
+  if (a.status === "waiting") head = `<h2>You are in the queue</h2>
+    <p class="sub"><b style="color:var(--ink)">Why:</b> the cluster is full right now, so your namespace <b>${esc(a.namespace)}</b> could not be created yet.</p>
+    <p class="sub"><b style="color:var(--ink)">Your place:</b> ${a.ahead ? a.ahead + " " + (a.ahead === 1 ? "person is" : "people are") + " ahead of you" : "you are next"}. People are served in the order they signed up.</p>
+    <p class="sub"><b style="color:var(--ink)">What happens next:</b> it is created automatically the moment space frees up, and we e-mail you. Space frees when others finish, and work nobody has used for ${d.idle.busy_hours} hours is being stopped to make room. There is nothing you need to do, and you can close this page.</p>`;
+  else head = `<h2>Your namespace: ${esc(a.namespace)}</h2><p class="sub">${plan ? "<b>Preview mode:</b> this is what you would get; nothing has been created on the cluster yet." : "Created automatically when you first signed in."}
+      ${a.stopped ? ` <b style="color:var(--danger)">Its workloads were stopped after ${d.idle.stop_days} unused days; your data is kept.</b>` : a.warned ? ` <b style="color:var(--warn)">It looks unused — workloads stop after ${d.idle.stop_days} idle days.</b>` : ` Unused workloads are stopped after ${d.idle.stop_days} days — or after ${d.idle.busy_hours} hours when the cluster is full and others are waiting. You are warned first and your data is kept.`}</p>
+    <div class="facts" style="margin-bottom:6px">` +
+      fact("CPU", cores(q.cpu) + " cores", `can burst to ${cores(q.cpu_lim)}`) + fact("Memory", q.mem_gi + " GiB", `can burst to ${q.mem_lim_gi} GiB`) +
+      fact("GPU", q.gpu ? (gpuUnit ? q.gpu * gpuUnit / 1000 + " GB" : q.gpu) : "None", q.gpu ? (gpuUnit ? "of one card's memory" : "shared GPU slices") : "ask below if you need one") + fact("Storage", q.storage_gi + " GiB", `${q.pods} pods at most`) + `</div>
+    <div class="acts">${!plan && d.kubeconfig ? `<a class="btn" href="/api/me/kubeconfig" download>Download access file</a>` : ""}${a.stopped ? `<button class="btn primary" id="wakeBtn">Start again</button>` : ""}</div>`;
+  box.innerHTML = `<section class="panel minebox">${head}
+    ${a.status === "active" && !plan ? `<div id="workBox"></div>` : ""}
+    ${a.status === "active" ? `<details id="askBox" ${open ? "open" : ""}><summary>Need more than the minimum?</summary>
+      <p class="sub" style="margin:8px 0 0">More cores, memory or a GPU are given for a fixed number of days after an admin approves, then drop back to the minimum.</p>
+      <form class="askform" id="askForm">
+        <span id="askCluster" class="wide" style="display:contents"></span>
+        <label>Cores<input type="number" name="cpu" min="${d.minimum.cpu}" max="${d.limits.cpu}" step="1" value="4" required></label>
+        <label>Memory (GiB)<input type="number" name="mem_gi" min="${d.minimum.mem_gi}" max="${d.limits.mem_gi}" step="1" value="8" required></label>
+        <label>${d.gpu_unit_mib ? `GPU memory, in ${d.gpu_unit_mib / 1000} GB shares of one card (${d.limits.gpu} = a whole ${d.limits.gpu * d.gpu_unit_mib / 1000} GB card)` : "GPUs"}<input type="number" name="gpu" min="0" max="${d.limits.gpu}" step="1" value="0" required></label>
+        <label>For how many days<input type="number" name="days" min="1" max="${d.limits.days}" step="1" value="3" required></label>
+        <label class="wide">What is it for?<textarea name="reason" rows="2" minlength="10" maxlength="500" required></textarea></label>
+        <label class="chk"><input type="checkbox" name="urgent"> Urgent</label>
+        <label class="chk wide"><input type="checkbox" name="keep_running"> Long-running work: do not stop it for being idle</label>
+        <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Send request</button><span class="err" id="askErr"></span></div>
+      </form></details>` : ""}
+    ${d.mode === "live" && a && a.status === "active" ? `<details class="ask"><summary>Had a project on the cluster before this page existed?</summary>
+      <form class="askform" id="claimForm">
+        <p class="sub wide" style="margin:0">If it ran under your own name, <b>Connect GitHub</b> above brings it back by itself. If it sits in a namespace with no owner on record, ask for it here: an admin checks and hands it to you, and it then appears under Your work with logs, terminal, stop and start.</p>
+        <label>Namespace name<input name="namespace" required pattern="[a-z0-9]([a-z0-9\\-]{0,61}[a-z0-9])?" placeholder="exactly as in Rancher or kubectl" ${INP}></label>
+        <label class="wide">Why is it yours?<textarea name="reason" rows="2" required minlength="5" placeholder="What it is, and who can confirm"></textarea></label>
+        <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Ask for it</button><span class="err" id="claimErr"></span></div>
+      </form>
+      ${(d.claims || []).length ? `<div class="tablewrap" style="margin:10px -18px 0"><table><thead><tr><th>Project</th><th>Status</th><th>Asked</th></tr></thead><tbody>` +
+        d.claims.map(c => `<tr><td>${esc(c.namespace)}</td><td><span class="st ${esc(c.status)}">${esc(c.status)}</span></td><td class="dim">${esc(stamp(c.created, true))}</td></tr>`).join("") + `</tbody></table></div>` : ""}
+    </details>` : ""}
+    ${d.requests.length ? `<div class="tablewrap" style="margin:16px -18px -18px;border-top:1px solid var(--line)"><table><thead><tr><th>Your requests</th><th>Status</th><th>Asked</th><th>Until</th></tr></thead><tbody>` +
+      d.requests.map(r => `<tr><td>${esc(reqLine(r))}${r.urgent ? " · urgent" : ""}</td><td><span class="st ${esc(r.status)}">${esc(r.status)}</span></td>
+        <td class="dim">${esc(stamp(r.created, true))}</td><td class="dim">${r.status === "approved" ? esc(stamp(r.expires, true)) : "—"}</td></tr>`).join("") + `</tbody></table></div>` : ""}
+  </section>`;
+  if ($("#workBox")) renderWork();
+  if ($("#claimForm")) $("#claimForm").onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), r = await post("/api/me/claim", {namespace: f.get("namespace"), reason: f.get("reason")});
+    if (!r.ok) { $("#claimErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send it."; return; }
+    renderMine(true);
+  };
+  if ($("#wakeBtn")) $("#wakeBtn").onclick = async () => { const r = await post("/api/me/wake", {}); if (!r.ok) alert((await r.json().catch(() => ({}))).error || "Could not start it again."); renderMine(true); };
+  if ($("#askForm")) $("#askForm").onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(e.target), body = {cpu: +f.get("cpu"), mem_gi: +f.get("mem_gi"), gpu: +f.get("gpu"), days: +f.get("days"),
+      reason: f.get("reason"), urgent: f.has("urgent"), keep_running: f.has("keep_running"), cluster: f.get("cluster") || ""};
+    const r = await post("/api/me/request", body);
+    if (!r.ok) { $("#askErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send."; return; }
+    $("#askBox").open = false;
+    renderMine(true);
+  };
+}
+
+/* ---------- members: run things from the browser, on this cluster or the other one ---------- */
+const INP = `style="padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;width:100%"`;
+// One entry per cluster that hands out compute: its /api/me/work answer plus {id, name, self}. This cluster is first.
+let workAll = [], runOn = "", peerSeen = new Set(), peerDown = [];
+const podOf = (d, name, space) => { const mine = d.pods.filter(p => p.app === name && (p.space || "") === (space || "")); return mine.find(p => p.phase === "Running") || mine[0]; };
+async function fetchWork() {
+  const cl = state && state.clusters && state.clusters.length ? state.clusters : [{id: "", name: "", self: true}];
+  const got = await Promise.all(cl.map(async c => {
+    try {
+      const r = await fetch("/api/me/work" + (c.self ? "" : "?cluster=" + encodeURIComponent(c.id)), {cache: "no-store"});
+      return r.ok ? Object.assign(await r.json(), {id: c.id, name: c.name, self: !!c.self}) : {id: c.id, name: c.name, self: !!c.self, down: true};
+    } catch (e) { return {id: c.id, name: c.name, self: !!c.self, down: true}; }
+  }));
+  if (!got.length || !got[0].self || got[0].down) return false;
+  got.forEach(w => { if (!w.self && w.provision === "live") peerSeen.add(w.id); });
+  peerDown = got.filter(w => w.down && peerSeen.has(w.id)).map(w => w.name);
+  workAll = got.filter(w => w.self || (!w.down && w.provision === "live"));
+  return true;
+}
+// The buttons that make sense for one row, by what it is and the state it is in.
+function acts(a, at) {
+  const b = (action, label) => `<button class="btn" data-app="${esc(a.name)}|${action}" ${at}>${label}</button> `;
+  const ended = a.state === "finished" || a.state === "failed", off = a.paused || a.state === "stopped";
+  const once = a.kind === "job" || a.kind === "shell";
+  return (off && !ended ? b("restart", "Start") : "") +
+    (!off && !ended ? b("stop", "Stop") : "") +
+    (!off && !once && a.kind !== "cron" ? b("restart", "Restart") : "") +
+    (a.kind === "job" && ended && !a.of ? b("retry", "Run again") : "") +
+    (a.kind === "app" && !a.space ? `<button class="btn" data-edit="${esc(a.name)}" ${at}>Edit</button> ` : "") +
+    (a.previous ? b("rollback", "Previous version") : "") +
+    `<button class="btn" data-events="${esc(a.name)}" ${at}>History</button> ` + b("delete", "Remove");
+}
+function workTable() {
+  const multi = workAll.length > 1, kindTag = {job: "runs once", workspace: "workspace", cron: "scheduled job", shell: "kubectl shell"};
+  const rows = workAll.flatMap(d => d.apps.map(a => {
+    const pod = podOf(d, a.name, a.space), live = pod && pod.phase === "Running", c = d.self ? "" : d.id;
+    const cls = a.state === "failed" ? "bad" : a.waiting || a.paused ? "warn" : a.problem ? "bad" : a.state === "running" || a.state === "finished" ? "" : "warn";
+    const text = a.problem ? esc(a.problem) : a.state === "finished" ? "finished" + (a.ended ? " " + esc(stamp(a.ended, true)) : "")
+      : a.state === "running" && (a.kind === "job" || a.kind === "shell") ? `running · stops itself after ${+a.hours.toFixed(1)} h at most`
+      : a.kind === "cron" ? `runs at <code>${esc(a.schedule)}</code> (India time)` + (a.last ? ` · last run ${esc(stamp(a.last, true))}` : " · has not run yet") : esc(a.state);
+    const reach = a.url ? `<a href="https://${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>` +
+        (a.password ? `<br>password: <code style="user-select:all">${esc(a.password)}</code>` : "")
+      : a.port ? esc(a.name) + ":" + a.port + " (from your other apps)" : "—";
+    const at = `data-c="${esc(c)}" data-s="${esc(a.space || "")}" data-title="${esc(a.name)}"`;
+    // waiting for a GPU here while another cluster has one free: offer to run it there instead
+    const free = a.gpu_wait ? workAll.find(w => w !== d && (w.gpu_free || 0) >= a.gpu) : null;
+    const hint = !free ? "" : free.gpu >= a.gpu
+      ? `<div style="margin-top:6px;color:var(--ink)"><b>A GPU is free on ${esc(free.name)} right now.</b> <button class="btn" data-move="${esc(a.name)}" data-to="${esc(free.self ? "" : free.id)}" data-toname="${esc(free.name)}" data-folder-used="${a.folder ? 1 : ""}" ${at} style="padding:3px 9px;font-size:13px">Run it there instead</button></div>`
+      : `<div style="margin-top:6px;color:var(--ink)">A GPU is free on ${esc(free.name)} right now, but you have no GPU allowance there yet. Ask for one below.</div>`;
+    return `<tr><td><b>${esc(a.name)}</b>${kindTag[a.kind] ? `<br><span class="dim" style="font-size:12px">${a.of ? "run of " + esc(a.of) : kindTag[a.kind]}</span>` : ""}${a.space ? `<br><span class="dim" style="font-size:12px">in ${esc(a.space)}</span>` : ""}</td>
+      ${multi ? `<td>${esc(d.name)}</td>` : ""}
+      <td class="wraps">${esc(a.image)}${a.folder ? "<br>saved folder at /data" : ""}</td>
+      <td class="${cls}" style="white-space:normal;min-width:200px">${text}${hint}</td>
+      <td class="dim" style="white-space:normal">${reach}</td>
+      <td>${live ? `<button class="btn" data-term="${esc(pod.name)}" ${at}>Terminal</button> ` : ""}${pod ? `<button class="btn" data-logs="${esc(pod.name)}" ${at}>Logs</button> ` : ""}${acts(a, at)}</td></tr>`;
+  })).join("");
+  const notes = workAll.map(d => (d.folder ? `<p class="note">Your saved folder${multi ? " on " + esc(d.name) : ""} (${esc(d.folder.size.replace("Gi", " GiB"))}) appears at <b>/data</b> in everything started with it attached${multi ? " there" : ""}, and is kept when those stop. <button class="btn" data-folder="${esc(d.self ? "" : d.id)}" style="padding:3px 9px;font-size:13px">Delete folder</button></p>` : "") +
+    (!d.self && d.quota ? `<p class="note"><strong>${esc(d.name)}:</strong> you can use up to ${cores(d.quota.cpu_lim)} cores and ${d.quota.mem_lim_gi} GiB there${d.quota.gpu ? ", and " + d.quota.gpu + " GPU" : ""}.${(d.requests || []).some(r => r.status === "pending") ? " A request for more is waiting for an admin." : ""}</p>` : "")).join("");
+  return (rows ? `<div class="tablewrap" style="margin:10px -18px 0"><table><thead><tr><th>Name</th>${multi ? "<th>Cluster</th>" : ""}<th>Image</th><th>State</th><th>Reach it at</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="sub" style="margin:8px 0 0">Nothing running yet. Start something below.</p>`) + notes +
+    (multi ? `<p class="note">You have a namespace on each cluster. CPU and GPU are separate allowances, and each is for one cluster at a time: ordinary work on one cluster does not stop you using a GPU on the other, but two lots of ordinary work, or two lots of GPU work, on different clusters are refused. If a cluster is full you may wait on both; whichever starts first runs and the other is paused.</p>` : "") +
+    peerDown.map(n => `<p class="note">${esc(n)} is not answering right now, so your work there is not shown.</p>`).join("");
+}
+async function refreshWork() {
+  if (!$("#workList") || document.hidden) return;
+  const n = workAll.length;
+  if (!await fetchWork() || !$("#workList")) return;
+  setHTML($("#workList"), workTable());
+  if (workAll.length !== n && !$("#runForm.dirty")) drawRunForm();
+}
+setInterval(refreshWork, 8000);
+function drawRunForm() {
+  const host = $("#runFormBox");
+  if (!host || !workAll.length) return;
+  const d = workAll.find(w => w.id === runOn) || workAll[0], multi = workAll.length > 1;
+  host.innerHTML = `<form class="askform" id="runForm">
+      ${multi ? `<label class="wide">Run it on<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.id)}" ${w === d ? "selected" : ""}>${esc(w.name)}${w.self ? " (this cluster)" : ""}</option>`).join("")}</select></label>` : ""}
+      <label class="wide">What do you want to start?<select name="kind" ${INP}>
+        <option value="app">An app that keeps running (website, API, bot)</option>
+        <option value="linux">A Linux workspace to develop in (Debian, Ubuntu, Python or CUDA, with a terminal)</option>
+        <option value="job">A job that runs once and stops (tests, training)</option>
+        <option value="cron">A job that repeats on a schedule (nightly tests, backups)</option>
+        <option value="shell">A kubectl shell (run kubectl commands on your own namespace)</option>
+        ${d.domain ? `<option value="workspace">A coding workspace (editor and terminal in your browser)</option>` : ""}</select></label>
+      <label>Name<input name="name" required pattern="[a-z]([a-z0-9\\-]{0,38}[a-z0-9])?" placeholder="my-app" ${INP}></label>
+      <label class="wide" data-for="linux">Which Linux?<select name="linux_image" ${INP}>
+          <option value="python:3.12">Python 3.12 on Debian (most Python and ML work)</option>
+          <option value="debian:12">Debian 12 (plain, install what you need with apt)</option>
+          <option value="ubuntu:24.04">Ubuntu 24.04 (plain, install what you need with apt)</option>
+          <option value="nvidia/cuda:12.4.1-devel-ubuntu22.04">Ubuntu 22.04 with NVIDIA CUDA 12.4 (GPU work)</option>
+          <option value="pytorch/pytorch:2.4.0-cuda12.1-cudnn9-devel">PyTorch 2.4 with CUDA 12.1 (GPU work)</option>
+          <option value="">Another image…</option></select></label>
+      <label class="wide" data-for="linux" id="linuxOther" hidden>Image name<input name="linux_other" placeholder="for example rust:1.80 or node:22" ${INP}></label>
+      <label class="wide" data-for="app job cron">Container image<input name="image" placeholder="python:3.12 or ghcr.io/you/project:latest" ${INP}></label>
+      <label data-for="app job cron workspace linux">Cores<input type="number" name="cpu" min="0.05" step="0.05" value="0.25" required></label>
+      <label data-for="app job cron workspace linux">Memory (MiB)<input type="number" name="mem_mi" min="32" step="32" value="256" required></label>
+      <label data-for="app">Port it listens on<input type="number" name="port" min="1" max="65535" placeholder="optional"></label>
+      ${d.gpu ? `<label data-for="app job cron linux">${d.gpu_unit_mib ? `GPU memory, in ${d.gpu_unit_mib / 1000} GB shares (you may use ${d.gpu}, that is ${d.gpu * d.gpu_unit_mib / 1000} GB)` : "GPUs"}<input type="number" name="gpu" min="0" max="${d.gpu}" step="1" value="0"></label>` : ""}
+      <label class="wide" data-for="cron">When to run: minute, hour, day of month, month, weekday (India time)<input name="schedule" value="0 2 * * *" pattern="[0-9*\\/,\\-]+( [0-9*\\/,\\-]+){4}" ${INP}></label>
+      <p class="sub wide" data-for="cron" style="margin:0"><code>0 2 * * *</code> every night at 2:00 · <code>*/30 * * * *</code> every 30 minutes · <code>0 9 * * 1</code> Mondays at 9:00. A run that is still going is never started twice.</p>
+      <label data-for="job cron">Stop it after (hours)<input type="number" name="hours" min="0.1" max="${d.job_hours[1]}" step="0.1" value="${d.job_hours[0]}"></label>
+      ${d.domain ? `<label class="wide" data-for="app workspace">Web address<span style="display:flex;align-items:center;gap:6px"><input name="url" pattern="[a-z][a-z0-9\\-]{1,38}[a-z0-9]" placeholder="optional — needs a port" ${INP}><span>.${esc(d.domain)}</span></span></label>` : ""}
+      <label class="wide" data-for="app job cron">Start command<textarea name="command" rows="1" placeholder="optional — leave empty to use the image's own"></textarea></label>
+      <label class="wide" data-for="app job cron">Settings, one NAME=value per line<textarea name="env" rows="2" placeholder="optional"></textarea></label>
+      <label class="chk wide" data-for="app job cron"><input type="checkbox" name="folder"> Attach my saved folder at /data (${d.folder_gi} GiB, kept after this stops — put models, datasets and results there)</label>
+      <p class="sub wide" data-for="linux" style="margin:0">A container that stays up for you to work in: press <b>Terminal</b> on its row once it is running. Your saved folder is attached at <b>/data</b> (${d.folder_gi} GiB): keep code, virtual environments, datasets and models there, because everything outside /data resets when the container restarts. These are the standard Debian and Ubuntu images, so apt, pip wheels and CUDA tools behave as on a normal Linux machine. For the GPU images, ask for a GPU first if you have none.</p>
+      <p class="sub wide" data-for="shell" style="margin:0">Starts a small container with <b>kubectl</b> and <b>helm</b>, already signed in as you. When it is running, press <b>Terminal</b> on its row and type commands such as <code>kubectl get pods</code>. It can see and change only your own namespace, and closes itself after 2 hours.</p>
+      <p class="sub wide" data-for="job cron" style="margin:0">A job frees its compute the moment its command ends. Its output stays in Logs for 7 days.</p>
+      <p class="sub wide" data-for="workspace" style="margin:0">Opens VS Code at your web address, protected by a password shown here. Your files live in your saved folder at /data.</p>
+      <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Start</button><span class="err" id="runErr"></span></div>
+    </form>`;
+  const form = $("#runForm");
+  const kindChanged = () => {
+    const k = form.kind.value;
+    form.querySelectorAll("[data-for]").forEach(el => { el.hidden = !el.dataset.for.split(" ").includes(k); });
+    form.image.required = k !== "workspace" && k !== "shell";
+    if (k === "shell" && !form.name.value) form.name.value = "kubectl";
+    if (k === "linux" && !form.name.value) form.name.value = "workspace";
+    if (k === "linux" && +form.cpu.value < 1) { form.cpu.value = 1; form.mem_mi.value = 2048; }
+    form.image.required = !["workspace", "shell", "linux"].includes(k);
+    $("#linuxOther").hidden = k !== "linux" || form.linux_image.value !== "";
+    if (form.url) { form.url.required = k === "workspace"; form.url.placeholder = k === "workspace" ? "yourname-code" : "optional — needs a port"; }
+    if (k === "workspace" && +form.cpu.value < 1) { form.cpu.value = 1; form.mem_mi.value = 2048; }
+  };
+  form.kind.onchange = kindChanged; form.linux_image.onchange = kindChanged; kindChanged();
+  if (form.cluster) form.cluster.onchange = () => { runOn = form.cluster.value; drawRunForm(); };  // what a cluster offers differs
+  form.oninput = e => { if (e.target.name !== "cluster") form.classList.add("dirty"); };
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const f = new FormData(form), env = {}, k0 = f.get("kind"), k = k0 === "linux" ? "app" : k0;
+    if (k0 === "linux") {  // an ordinary app that just stays up, on a standard Linux image, with the saved folder
+      const img = f.get("linux_image") || String(f.get("linux_other") || "").trim();
+      if (!img) { $("#runErr").textContent = "Say which image to use."; return; }
+      f.set("image", img); f.set("command", "sleep infinity"); f.set("folder", "on"); f.set("env", ""); f.set("port", ""); f.set("url", "");
+    }
+    for (const line of String(f.get("env")).split("\n")) { const i = line.indexOf("="); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
+    $("#runErr").textContent = d.self ? "" : "Asking " + d.name + "…";
+    const r = await post("/api/me/deploy", {cluster: d.self ? "" : d.id, kind: k, name: f.get("name"), image: f.get("image"), cpu: +f.get("cpu"), mem_mi: +f.get("mem_mi"),
+      port: k === "app" ? +f.get("port") || 0 : 0, hours: +f.get("hours") || 0, gpu: k === "workspace" ? 0 : +f.get("gpu") || 0, url: k === "app" || k === "workspace" ? f.get("url") || "" : "", schedule: f.get("schedule") || "",
+      command: f.get("command"), env, folder: f.has("folder")});
+    if (!r.ok) { $("#runErr").textContent = (await r.json().catch(() => ({}))).error || "Could not start it."; return; }
+    renderWork();
+  };
+}
+async function renderWork() {
+  const box = $("#workBox");
+  if (!box) return;
+  if (!await fetchWork() || !$("#workBox")) return;
+  box.innerHTML = `<details open style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px"><summary>Your work</summary>
+    <div id="workList">${workTable()}</div><div id="runFormBox"></div></details>`;
+  drawRunForm();
+  // asking for more: say which cluster, when there is a choice
+  const slot = $("#askCluster");
+  if (slot) slot.innerHTML = workAll.length > 1 ? `<label class="wide">On which cluster?<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.self ? "" : w.id)}">${esc(w.name)}</option>`).join("")}</select></label>` : "";
+}
+
+/* terminal and live logs, shown in the detail dialog */
+let stream = null, xtermReady = null;
+function closeStream() {
+  if (!stream) return;
+  const s = stream; stream = null;
+  clearInterval(s.timer);
+  try { s.ws.close(); } catch (e) {}
+  if (s.ro) s.ro.disconnect();
+  if (s.term) s.term.dispose();
+}
+// This cluster: our own address and cookie. The other cluster: its dashboard, with a one-minute pass from ours.
+async function streamURL(kind, pod, cluster, space) {
+  const sp = space ? "&space=" + encodeURIComponent(space) : "";
+  if (!cluster) return (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/" + kind + "?pod=" + encodeURIComponent(pod) + sp;
+  const r = await fetch(`/api/me/stream?cluster=${encodeURIComponent(cluster)}&kind=${kind}&pod=${encodeURIComponent(pod)}`, {cache: "no-store"});
+  if (!r.ok) throw new Error("no pass");
+  return (await r.json()).url + sp;
+}
+function needXterm() {
+  return xtermReady || (xtermReady = new Promise((ok, bad) => {
+    const l = document.createElement("link"); l.rel = "stylesheet"; l.href = "/static/xterm.css"; document.head.append(l);
+    const add = (src, next) => { const s = document.createElement("script"); s.src = src; s.onload = next; s.onerror = () => { xtermReady = null; bad(); }; document.head.append(s); };
+    add("/static/xterm.js", () => add("/static/addon-fit.js", ok));
+  }));
+}
+function streamDialog(title, html) {
+  closeStream(); openBucket = null; clearInterval(histTimer);
+  $("#dTitle").textContent = title;
+  $("#dBody").innerHTML = html;
+  if (!$("#detail").open) $("#detail").showModal();
+}
+async function openTerminal(pod, name, cluster, space) {
+  streamDialog(name + " — terminal", `<div id="termBox" style="height:60vh;background:#101514;border-radius:10px;padding:8px;overflow:hidden"></div>
+    <p class="note">A shell inside your running container. Only files under <b>/data</b> (if you attached your saved folder) are kept when it restarts.</p>`);
+  let url;
+  try { await needXterm(); url = await streamURL("term", pod, cluster, space); } catch (e) { if ($("#termBox")) $("#termBox").textContent = "The terminal could not be opened. Reload the page and try again."; return; }
+  const box = $("#termBox");
+  if (!box || stream) return;
+  const term = new Terminal({cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace,Menlo,Consolas,monospace", theme: {background: "#101514"}, scrollback: 5000});
+  const fit = new FitAddon.FitAddon();
+  term.loadAddon(fit); term.open(box); fit.fit();
+  const ws = new WebSocket(url), enc = new TextEncoder();
+  ws.binaryType = "arraybuffer";
+  const size = () => { if (ws.readyState === 1) ws.send(JSON.stringify({resize: [term.cols, term.rows]})); };
+  ws.onopen = () => { size(); term.focus(); };
+  ws.onmessage = e => term.write(typeof e.data === "string" ? e.data : new Uint8Array(e.data));
+  ws.onclose = () => { if (stream && stream.ws === ws) term.write("\r\n\x1b[2m[disconnected — close and open Terminal again to reconnect]\x1b[0m\r\n"); };
+  term.onData(t => { if (ws.readyState === 1) ws.send(enc.encode(t)); });
+  term.onResize(size);
+  const ro = new ResizeObserver(() => { try { fit.fit(); } catch (e) {} });
+  ro.observe(box);
+  stream = {ws, term, ro, timer: setInterval(() => { if (ws.readyState === 1) ws.send('{"keep":1}'); }, 25000)};
+}
+async function openLogs(pod, name, cluster, space) {
+  streamDialog(name + " — live output", `<pre id="logPre" style="margin:0;min-height:120px;white-space:pre-wrap;word-break:break-word;font:12.5px/1.5 ui-monospace,Menlo,monospace"></pre>`);
+  const pre = $("#logPre"), body = $("#dBody"), dec = new TextDecoder();
+  let url;
+  try { url = await streamURL("logs", pod, cluster, space); } catch (e) { pre.textContent = "The output could not be opened. Try again in a moment."; return; }
+  if (!$("#logPre") || stream) return;
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  let any = false;
+  ws.onmessage = e => {
+    const stick = body.scrollHeight - body.scrollTop - body.clientHeight < 60;
+    pre.append(typeof e.data === "string" ? e.data : dec.decode(e.data, {stream: true}));
+    any = true;
+    if (pre.textContent.length > 600000) pre.textContent = pre.textContent.slice(-400000);
+    if (stick) body.scrollTop = body.scrollHeight;
+  };
+  ws.onclose = () => { if (stream && stream.ws === ws) pre.append(any ? "\n— end of output —\n" : "(no output yet)"); };
+  stream = {ws, timer: setInterval(() => { if (ws.readyState === 1) ws.send('{"keep":1}'); }, 25000)};
+}
+$("#detail").addEventListener("close", closeStream);
+$("#detail").addEventListener("cancel", e => { if (stream && stream.term) e.preventDefault(); });  // Esc belongs to the terminal
+document.addEventListener("click", async e => {
+  const mv = e.target.closest("[data-move]");
+  if (mv) {
+    const d = mv.dataset;
+    if (!confirm(`Run ${d.move} on ${d.toname} instead? It stops waiting here and starts there.` + (d.folderUsed ? `\n\nYour saved folder is separate on each cluster: files saved here will not be there.` : ""))) return;
+    mv.disabled = true;
+    const r = await post("/api/me/move", {name: d.move, from: d.c, to: d.to});
+    if (!r.ok) alert((await r.json().catch(() => ({}))).error || "That did not work. Try again.");
+    return refreshWork();
+  }
+  const ed = e.target.closest("[data-edit]"), ev = e.target.closest("[data-events]");
+  if (ed) {
+    const c = ed.dataset.c, w = workAll.find(x => (x.self ? "" : x.id) === c), a = w && w.apps.find(x => x.name === ed.dataset.edit);
+    if (!a) return;
+    streamDialog(a.name + " — edit", `<form class="askform" id="editForm">
+      <label class="wide">Container image<input name="image" value="${esc(a.image)}" required ${INP}></label>
+      <label>Cores<input type="number" name="cpu" min="0.05" step="0.05" value="${a.cpu || 0.25}" required></label>
+      <label>Memory (MiB)<input type="number" name="mem_mi" min="32" step="32" value="${a.mem_mi || 256}" required></label>
+      <label class="wide">Start command<textarea name="command" rows="2" placeholder="leave empty to use the image's own">${esc(a.command || "")}</textarea></label>
+      <p class="sub wide" style="margin:0">Saving restarts the app with the new settings. The settings it has now are kept, so <b>Previous version</b> brings them back in one click.</p>
+      <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Save and restart</button><span class="err" id="editErr"></span></div></form>`);
+    $("#editForm").onsubmit = async x => {
+      x.preventDefault();
+      const f = new FormData(x.target);
+      const r = await post("/api/me/edit", {cluster: c, name: a.name, image: f.get("image"), cpu: +f.get("cpu"), mem_mi: +f.get("mem_mi"), command: f.get("command")});
+      if (!r.ok) { $("#editErr").textContent = (await r.json().catch(() => ({}))).error || "That did not work."; return; }
+      $("#detail").close(); refreshWork();
+    };
+    return;
+  }
+  if (ev) {
+    streamDialog(ev.dataset.events + " — history", `<p class="sub" id="evBox">Loading…</p>`);
+    const r = await fetch(`/api/me/events?name=${encodeURIComponent(ev.dataset.events)}&cluster=${encodeURIComponent(ev.dataset.c)}&space=${encodeURIComponent(ev.dataset.s || "")}`, {cache: "no-store"}), d = await r.json().catch(() => ({}));
+    if (!$("#evBox")) return;
+    $("#evBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : !d.events.length
+      ? `<p class="sub">Nothing recorded in the last hour or so. The cluster only keeps these notes for about an hour; the Logs button shows what the program itself printed.</p>`
+      : `<div class="tablewrap"><table><thead><tr><th>When</th><th>What</th><th>Details</th></tr></thead><tbody>${d.events.map(x => `<tr><td class="dim" style="white-space:nowrap">${esc(x.when ? stamp(Date.parse(x.when) / 1000, true) : "")}</td><td class="${x.bad ? "bad" : ""}">${esc(x.reason)}${x.count > 1 ? " ×" + x.count : ""}<br><span class="dim" style="font-size:12px">${esc(x.kind.toLowerCase())} ${esc(x.on)}</span></td><td style="white-space:normal">${esc(x.text)}</td></tr>`).join("")}</tbody></table></div>
+        <p class="note">What the cluster did with it, newest first: scheduling, image download, starts, stops and failures. Kept for about an hour.</p>`;
+    return;
+  }
+  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), fd = e.target.closest("[data-folder]");
+  if (a) {
+    const [name, action] = a.dataset.app.split("|");
+    if (action === "delete" && !confirm(`Remove ${name}? It stops and is deleted. Your saved folder is kept.`)) return;
+    if (action === "rollback" && !confirm(`Put ${name} back to the settings it had before the last edit? It restarts.`)) return;
+    const r = await post("/api/me/app", {name, action, cluster: a.dataset.c, space: a.dataset.s});
+    if (!r.ok) alert((await r.json().catch(() => ({}))).error || "That did not work.");
+    return refreshWork();
+  }
+  if (fd) {
+    if (!confirm("Delete your saved folder and everything in it? This cannot be undone.")) return;
+    const r = await post("/api/me/folder", {action: "delete", cluster: fd.dataset.folder});
+    if (!r.ok) alert((await r.json().catch(() => ({}))).error || "Could not delete it.");
+    return refreshWork();
+  }
+  if (t) return openTerminal(t.dataset.term, t.dataset.title, t.dataset.c, t.dataset.s);
+  if (l) return openLogs(l.dataset.logs, l.dataset.title, l.dataset.c, l.dataset.s);
+});
+
+/* ---------- admins: who has access, who owns what, who looked at what ---------- */
+let peopleAt = 0;
+async function renderPeople(force) {
+  const box = $("#peopleBox");
+  if (!box || !state) return;
+  if (!state.admin) { box.innerHTML = ""; return; }
+  if (!force && (Date.now() - peopleAt < 30000 || box.contains(document.activeElement))) return;
+  peopleAt = Date.now();
+  let d;
+  try { const r = await fetch("/api/admin/people", {cache: "no-store"}); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
+  const keep = ["#lkEmail", "#lkBucket"].map(q => $(q) ? $(q).value : "");
+  const c = d.compute, pend = c.requests.filter(r => r.status === "pending");
+  const reqHtml = `<div class="section-head"><h2>Requests for more compute</h2><p>${pend.length ? pend.length + " waiting for an answer" : "Nothing waiting"}. Minimum-quota namespaces are granted automatically${c.mode === "live" ? "" : " — <b>preview mode, nothing is created on the cluster</b>"}; ${c.accounts.filter(x => x.status === "active").length} granted, ${c.accounts.filter(x => x.status === "waiting").length} on the waiting list.</p></div>
+    <div class="panel tablewrap">${c.requests.length ? `<table><thead><tr><th>Who</th><th>Asks for</th><th>Why</th><th>Status</th><th>Asked</th><th></th></tr></thead><tbody>` +
+    c.requests.map(r => `<tr><td><b>${esc(d.names[r.email] || r.email)}</b>${d.names[r.email] ? `<br><span style="font-size:12.5px;color:var(--muted)">${esc(r.email)}</span>` : ""}</td><td>${esc(reqLine(r))}${r.urgent ? ` <span class="st declined">urgent</span>` : ""}${r.keep_running ? ` <span class="st">no idle stop</span>` : ""}</td>
+      <td class="wraps" style="color:var(--ink)">${esc(r.reason)}</td><td><span class="st ${esc(r.status)}">${esc(r.status)}</span>${r.decided_by ? `<br><span style="font-size:12px;color:var(--muted)">${esc(r.decided_by)}</span>` : ""}</td>
+      <td class="dim">${esc(stamp(r.created, true))}</td><td>${r.status === "pending" ? `<button class="btn primary" data-decide="${r.id}|1">Approve</button> <button class="btn" data-decide="${r.id}|0">Decline</button>` : r.status === "approved" ? `<span class="dim" style="color:var(--muted)">until ${esc(stamp(r.expires, true))}</span>` : ""}</td></tr>`).join("") + `</tbody></table>`
+    : `<p class="note" style="margin:0;padding:18px">No requests yet.</p>`}</div>`;
+  const cl = d.claims || [], unowned = state ? state.buckets.filter(b => b.kind === "project" && !((state.emails || {})[b.id] || []).length) : [];
+  const claimHtml = `<div class="section-head"><h2>Projects from before this page</h2><p>${unowned.length} project namespace${unowned.length === 1 ? " has" : "s have"} no owner on record (${unowned.filter(b => b.running).length} with something running); only admins see them, marked <span class="chip warn">no owner</span> under Projects. They are never stopped automatically. When someone asks for one, approving gives their account ordinary student rights in that namespace and puts it on their page.</p></div>` +
+    (cl.length ? `<div class="tablewrap"><table><thead><tr><th>Who</th><th>Project</th><th>Why</th><th>Asked</th><th></th></tr></thead><tbody>` + cl.map(c => `<tr><td>${esc(c.email)}</td><td><b>${esc(c.namespace)}</b></td><td style="white-space:normal">${esc(c.reason)}</td>
+      <td class="dim">${esc(stamp(c.created, true))}</td><td>${c.status === "pending" ? `<button class="btn primary" data-claim="${c.id}|1">Give it to them</button> <button class="btn" data-claim="${c.id}|0">Decline</button>` : `<span class="st ${esc(c.status)}">${esc(c.status)}</span> <span class="dim">by ${esc(c.decided_by || "")}</span>`}</td></tr>`).join("") + `</tbody></table></div>` : `<p class="sub">Nobody has asked for one.</p>`);
+  const rn = d.rancher || [], unk = rn.filter(r => !r.email), act = unk.filter(r => r.running > 0);
+  const whoHtml = `<div class="section-head"><h2>Who is who</h2><p>Everyone who signs in here is tied to an institute e-mail <b>and</b> a GitHub account, so their namespaces and usage are known by name, address and institute. Rancher only knows a GitHub account: of its ${rn.length} GitHub sign-ins, <b>${rn.length - unk.length}</b> are identified here and <b>${unk.length}</b> are not yet${unk.length ? ` (${act.length} of those with something running now)` : ""}. They become identified the moment they sign in here once with the same GitHub account. ${d.rancher_gate === "enforce" ? `<b>The same rule is applied to Rancher:</b> an unidentified account is switched off (its running work is not touched) and switched back on by itself when the person signs in here.` : d.rancher_gate === "preview" ? `<b>Preview:</b> the list shows which accounts would be switched off in Rancher; nothing is changed yet.` : `Rancher itself is left as it is.`} <a href="/api/admin/people?format=csv" style="color:var(--ink);font-weight:600">Download the full list (CSV)</a></p></div>` +
+    (unk.length ? `<div class="panel tablewrap" style="max-height:340px;overflow:auto"><table><thead><tr><th>Rancher account, not yet identified</th><th>GitHub id</th><th>Namespaces</th><th class="r">Running now</th><th class="r">Last Rancher sign-in</th><th>In Rancher</th></tr></thead><tbody>` +
+      unk.map(r => `<tr><td><b>${esc(r.shown_as || "—")}</b><br><span class="dim" style="font-size:12.5px">${esc(r.rancher)}</span></td><td class="dim">${r.github_id}</td><td style="white-space:normal">${r.owns.map(esc).join(", ") || `<span class="dim">none</span>`}</td>
+        <td class="r ${r.running ? "warn" : "dim"}">${r.running || "—"}</td><td class="r dim">${r.last_login ? esc(stamp(r.last_login, true)) : "—"}</td>
+        <td>${r.admin ? `<span class="dim">Rancher admin: left on</span>` : !r.enabled ? `<span class="chip bad">switched off</span>` : d.rancher_gate === "preview" ? `<span class="chip warn">would be switched off</span>` : d.rancher_gate === "enforce" ? `<span class="chip warn">being switched off</span>` : `<span class="dim">on</span>`}</td></tr>`).join("") + `</tbody></table></div>` : "");
+  box.innerHTML = reqHtml + claimHtml + whoHtml + `<div class="section-head"><h2>People and access</h2><p>Link an address to a bucket to let that person open its profile and workloads. Namespaces annotated <code>nst.io/email</code> link themselves.</p></div>
+    <div class="panel tablewrap"><form class="linkform" id="linkForm">
+      <input type="email" id="lkEmail" placeholder="person@institution" required aria-label="E-mail address">
+      <input id="lkBucket" list="bucketList" placeholder="bucket" required aria-label="Bucket">
+      <datalist id="bucketList">${state.buckets.filter(b => b.kind !== "platform").map(b => `<option value="${esc(b.id)}">`).join("")}</datalist>
+      <button class="btn primary">Link</button><span class="err" id="lkErr" style="align-self:center"></span></form>
+    <table><thead><tr><th>Person</th><th>Institute</th><th>Role</th><th>Owns</th><th></th><th class="r">Sign-ins</th><th class="r">Last seen</th></tr></thead><tbody>` +
+    d.people.map(p => `<tr><td><b>${esc(p.name || "—")}</b><br><span style="font-size:12.5px;color:var(--muted)">${esc(p.email)}${p.github ? " · @" + esc(p.github) : ""}</span></td><td>${esc(p.institute || "")}</td><td class="dim">${p.admin ? "admin" : "member"}</td>
+      <td style="white-space:normal">${p.namespace ? `<span class="own fixed" title="Their own namespace">${esc(p.namespace)}</span>` : ""}${p.buckets.map(o => o.fixed ? `<span class="own fixed" title="Set by a namespace annotation">${esc(o.bucket)}</span>`
+        : `<span class="own">${esc(o.bucket)}<button title="Remove this link" aria-label="Unlink ${esc(o.bucket)} from ${esc(p.email)}" data-unlink="${esc(p.email)}|${esc(o.bucket)}">×</button></span>`).join("") || `<span class="dim" style="color:var(--muted)">${p.admin ? "everything" : "nothing yet"}</span>`}</td>
+      <td>${p.namespace ? `<button class="btn" data-adminwork="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Their work</button> <button class="btn" data-folder="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Folder size</button>` : ""}</td><td class="r">${p.logins}</td><td class="r dim">${p.last_seen ? esc(stamp(p.last_seen, true)) : "never"}</td></tr>`).join("") + `</tbody></table></div>
+    <div class="section-head"><h2>Access log</h2><p>The latest 200 sign-ins, profile views and ownership changes.</p></div>
+    <div class="panel tablewrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th><th>From</th></tr></thead><tbody>` +
+    d.log.map(l => `<tr><td class="dim">${esc(stamp(l.ts, true))}</td><td>${esc(l.email)}</td><td class="${l.action.startsWith("refused") ? "bad" : ""}">${esc(l.action)}</td><td class="dim">${esc(l.detail)}</td><td class="dim">${esc(l.ip)}</td></tr>`).join("") + `</tbody></table></div>`;
+  if ($("#lkEmail")) { $("#lkEmail").value = keep[0]; $("#lkBucket").value = keep[1]; }
+  $("#linkForm").onsubmit = async e => {
+    e.preventDefault();
+    const r = await post("/api/admin/link", {email: $("#lkEmail").value, bucket: $("#lkBucket").value, on: true});
+    if (!r.ok) { $("#lkErr").textContent = (await r.json().catch(() => ({}))).error || "Could not link."; return; }
+    $("#lkEmail").value = $("#lkBucket").value = "";
+    renderPeople(true);
+  };
+}
+document.addEventListener("click", async e => {
+  const aw = e.target.closest("[data-adminwork]"), aa = e.target.closest("[data-adminact]");
+  if (aw || aa) {
+    const who = (aw || aa).dataset.adminwork || (aa && aa.dataset.who);
+    if (aa) {
+      const [name, action, space] = aa.dataset.adminact.split("|");
+      if (action === "delete" && !confirm(`Remove ${name} from ${who}'s namespace? It stops and is deleted.`)) return;
+      const r = await post("/api/admin/app", {email: who, name, action, space});
+      if (!r.ok) alert((await r.json().catch(() => ({}))).error || "That did not work.");
+    }
+    streamDialog("Work of " + who, `<p class="sub" id="awBox">Loading…</p>`);
+    const r = await fetch("/api/admin/work?email=" + encodeURIComponent(who), {cache: "no-store"}), d = await r.json().catch(() => ({}));
+    if (!$("#awBox")) return;
+    const btn = (a, action, label) => `<button class="btn" data-adminact="${esc(a.name)}|${action}|${esc(a.space || "")}" data-who="${esc(who)}">${label}</button> `;
+    $("#awBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : !(d.apps || []).length
+      ? `<p class="sub">${esc(d.person || who)} has nothing started in ${esc(d.namespace || "their namespace")}.</p>`
+      : `<p class="sub">Namespace <b>${esc(d.namespace)}</b>${d.quota ? ` · may use ${cores(d.quota.cpu_lim)} cores, ${d.quota.mem_lim_gi} GiB${d.quota.gpu ? ", GPU " + d.quota.gpu : ""}` : ""}. What you do here is recorded in the access log, under your name and theirs.</p>
+        <div class="tablewrap"><table><thead><tr><th>Name</th><th>Image</th><th>State</th><th></th></tr></thead><tbody>${d.apps.map(a => {
+          const ended = a.state === "finished" || a.state === "failed", off = a.paused || a.state === "stopped";
+          return `<tr><td><b>${esc(a.name)}</b><br><span class="dim" style="font-size:12px">${esc(a.kind)}${a.space ? " in " + esc(a.space) : ""}${a.gpu ? " · GPU " + a.gpu : ""}</span></td><td class="wraps">${esc(a.image)}</td>
+            <td class="${a.problem ? "warn" : ""}" style="white-space:normal">${esc(a.problem || a.state)}</td>
+            <td>${off && !ended ? btn(a, "restart", "Start") : ""}${!off && !ended ? btn(a, "stop", "Stop") : ""}${a.kind === "job" && ended && !a.of ? btn(a, "retry", "Run again") : ""}${btn(a, "delete", "Remove")}</td></tr>`; }).join("")}</tbody></table></div>`;
+    return;
+  }
+  const dcl = e.target.closest("[data-claim]");
+  if (dcl) {
+    const [id, yes] = dcl.dataset.claim.split("|");
+    const r = await post("/api/admin/claim", {id: +id, approve: yes === "1"});
+    if (!r.ok) alert((await r.json().catch(() => ({}))).error || "That did not work.");
+    return renderPeople(true);
+  }
+  const fo = e.target.closest("[data-folder]");
+  if (fo) {
+    const gi = prompt(`Saved folder size for ${fo.dataset.folder}, in GiB.\nIt can be made bigger, not smaller, and nothing in it is touched.`, "20");
+    if (!gi) return;
+    const r = await post("/api/admin/folder", {email: fo.dataset.folder, gi: +gi}), d = await r.json().catch(() => ({}));
+    alert(r.ok ? `Done: their folder is now ${+gi} GiB. They see the new size after pressing Restart once on the work that uses it; they have been e-mailed.` : d.error || "That did not work.");
+    return;
+  }
+  const dc = e.target.closest("[data-decide]");
+  if (dc) {
+    const [id, yes] = dc.dataset.decide.split("|");
+    await post("/api/admin/decide", {id: +id, approve: yes === "1"});
+    return renderPeople(true);
+  }
+  const u = e.target.closest("[data-unlink]");
+  if (!u) return;
+  const [email, bucket] = u.dataset.unlink.split("|");
+  await post("/api/admin/link", {email, bucket, on: false});
+  renderPeople(true);
+});
+</script>
+</body>
+</html>

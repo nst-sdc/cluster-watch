@@ -1,0 +1,49 @@
+# Automatic deployment: every 5 minutes the cluster checks the main branch and, if server.py or static/ changed,
+# rolls the dashboard to it (and puts the old code back if the new one is unhealthy). See deploy/auto_update.py.
+#   kubectl create configmap cluster-watch-updater -n cluster-watch --from-file=auto_update.py=deploy/auto_update.py \
+#     --dry-run=client -o yaml | kubectl apply -f -
+#   kubectl apply -f deploy/auto-update.yaml
+# Stop it:  kubectl patch cronjob cluster-watch-updater -n cluster-watch -p '{"spec":{"suspend":true}}'
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: cluster-watch-updater, namespace: cluster-watch}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: cluster-watch-updater, namespace: cluster-watch}
+rules:   # only the dashboard's own code and its own deployment, in its own namespace
+  - {apiGroups: [""], resources: ["configmaps"], resourceNames: ["cluster-watch-code"], verbs: ["get", "patch"]}
+  - {apiGroups: ["apps"], resources: ["deployments"], resourceNames: ["cluster-watch"], verbs: ["get", "patch"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: cluster-watch-updater, namespace: cluster-watch}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: cluster-watch-updater}
+subjects: [{kind: ServiceAccount, name: cluster-watch-updater, namespace: cluster-watch}]
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata: {name: cluster-watch-updater, namespace: cluster-watch}
+spec:
+  schedule: "*/5 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: cluster-watch-updater
+          restartPolicy: Never
+          containers:
+            - name: update
+              image: python:3.12-alpine
+              command: ["python", "-u", "/updater/auto_update.py"]
+              env:
+                - {name: REPO, value: "saiudayagiri/cluster-watch"}
+                - {name: BRANCH, value: "main"}
+              resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {cpu: 500m, memory: 256Mi}}
+              volumeMounts: [{name: updater, mountPath: /updater}]
+          volumes: [{name: updater, configMap: {name: cluster-watch-updater}}]

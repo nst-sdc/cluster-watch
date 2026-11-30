@@ -1,0 +1,7 @@
+data/
+__pycache__/
+existing-users.csv
+demo-peers/
+*.db
+*.db-*
+.DS_Store

@@ -1,0 +1,178 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cluster-watch
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: cluster-watch
+  namespace: cluster-watch
+---
+# Read-only: the dashboard never changes anything in the cluster.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-watch-read
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "nodes", "namespaces", "resourcequotas"]
+    verbs: ["get", "list"]
+  - apiGroups: ["metrics.k8s.io"]
+    resources: ["pods", "nodes"]
+    verbs: ["get", "list"]
+  # to match a GitHub account to the Rancher account that already owns a namespace
+  - apiGroups: ["management.cattle.io"]
+    resources: ["users"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-watch-read
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cluster-watch-read
+subjects:
+  - kind: ServiceAccount
+    name: cluster-watch
+    namespace: cluster-watch
+---
+# Usage history (SQLite). Deleting this claim deletes the history.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cluster-watch-data
+  namespace: cluster-watch
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests: {storage: 2Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cluster-watch
+  namespace: cluster-watch
+spec:
+  replicas: 1          # one writer for the history database
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: cluster-watch}
+  template:
+    metadata:
+      labels: {app: cluster-watch}
+    spec:
+      serviceAccountName: cluster-watch
+      affinity:
+        nodeAffinity:   # n8-n11 cannot pull from Docker Hub
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - {key: kubernetes.io/hostname, operator: In, values: [nst-n3, nst-n4, nst-n6, nst-n7]}
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: app
+          image: python:3.12-alpine
+          command: ["python", "-u", "/app/server.py"]
+          env:
+            - {name: CLUSTER_NAME, value: "Adypu"}
+            - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
+            - {name: PUBLIC_HTTPS, value: "1"}
+            - {name: PUBLIC_URL, value: "https://cluster.nstsdc.org"}   # shown on the other cluster's dashboard as where to sign in for compute here
+            - {name: PEERS, value: '[{"name":"Rishihood","url":"https://cluster.airis.org.in"}]'}
+            - name: PEER_TOKEN
+              valueFrom: {secretKeyRef: {name: cluster-watch-peer, key: token}}
+            - {name: POLL_SECONDS, value: "3"}        # the cluster only produces new usage readings every ~15 s
+            - {name: HISTORY_POINTS, value: "1200"}   # keep the live trace at one hour
+            # public id of the GitHub OAuth app (the OSS tracker's); Device Flow must be enabled on it
+            # This dashboard's own GitHub OAuth app ("NST Cluster Adypu"); its secret is in cluster-watch-github-app.
+            # People press Connect GitHub, approve on GitHub and come straight back to the address below.
+            - name: GITHUB_CLIENT_SECRET
+              valueFrom: {secretKeyRef: {name: cluster-watch-github-app, key: client_secret, optional: true}}
+            - {name: GITHUB_CALLBACK, value: "https://cluster.nstsdc.org/api/auth/github/callback/cluster"}
+            - {name: GITHUB_CLIENT_ID, value: "Ov23liy0gI04bjinW4XD"}
+            # The sign-up rule applied to Rancher too: a GitHub sign-in there with no institute e-mail behind it is switched
+            # off until the person signs in here once. off | preview (only show) | enforce. Needs deploy/rancher-gate-rbac.yaml,
+            # which an admin applies by hand. Keep this value the same as what was set on the live deployment.
+            - {name: RANCHER_GATE, value: "enforce"}
+            # Each machine with a GPU here has one 24 GB card, shared between pods (HAMi, 30 slots). What the dashboard
+            # hands out is memory on ONE card, in 8 GB shares: 1 = 8 GB, 2 = 16 GB, 3 = the whole card.
+            - {name: GPU_SHARES, value: "30"}
+            - {name: GPU_MEM_MIB, value: "8000"}
+            - {name: GPU_CARD_MIB, value: "24000"}
+            - {name: DATA_DIR, value: /data}
+            # namespace -> owner, for namespaces that carry no nst.io/owner label
+            - {name: OWNER_MAP, value: '{"nft-big": "sai"}'}
+            # --- sign-in: fill these in before deploying ---
+            - {name: ALLOWED_EMAIL_DOMAINS, value: "adypu.edu.in,nst.rishihood.edu.in,smru.in"}   # fourth campus to be added
+            # plan = show what each person would get, create nothing. live = create namespaces
+            # (apply deploy/provision-rbac.yaml first, and set PUBLIC_API to the address kubeconfigs should use).
+            - {name: PROVISION, value: "live"}
+            - {name: PUBLIC_API, value: ""}
+            # Saved folders people attach to their apps and jobs.
+            - {name: STORAGE_CLASS, value: "longhorn"}
+            # Web addresses (name.<APP_DOMAIN>) and browser workspaces. Leave empty until the ingress
+            # rules in deploy/provision-rbac.yaml have been applied; then set it to nstsdc.org.
+            - {name: APP_DOMAIN, value: ""}
+            - name: ADMIN_EMAILS   # comma-separated admin addresses, kept in a secret so that no address is published
+              valueFrom: {secretKeyRef: {name: cluster-watch-admins, key: emails}}
+            # Mail settings all come from the secret cluster-watch-mail (keys: host, port, user, password, from),
+            # so changing the sender never needs an edit here. Until the secret exists, nothing is e-mailed.
+            - name: SMTP_HOST
+              valueFrom: {secretKeyRef: {name: cluster-watch-mail, key: host, optional: true}}
+            - name: SMTP_PORT
+              valueFrom: {secretKeyRef: {name: cluster-watch-mail, key: port, optional: true}}
+            - name: SMTP_USER
+              valueFrom: {secretKeyRef: {name: cluster-watch-mail, key: user, optional: true}}
+            - name: SMTP_PASSWORD
+              valueFrom: {secretKeyRef: {name: cluster-watch-mail, key: password, optional: true}}
+            - name: SMTP_FROM
+              valueFrom: {secretKeyRef: {name: cluster-watch-mail, key: from, optional: true}}
+            # While there is no mail account, codes go to this file instead of being e-mailed.
+            - {name: OTP_FILE, value: /data/codes.log}
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}, periodSeconds: 10, failureThreshold: 6}
+          livenessProbe: {httpGet: {path: /healthz, port: 8080}, initialDelaySeconds: 120, periodSeconds: 30, failureThreshold: 4}
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: code, mountPath: /app/server.py, subPath: server.py}
+            - {name: code, mountPath: /app/static/index.html, subPath: index.html}
+            - {name: code, mountPath: /app/static/xterm.js, subPath: xterm.js}
+            - {name: code, mountPath: /app/static/xterm.css, subPath: xterm.css}
+            - {name: code, mountPath: /app/static/addon-fit.js, subPath: addon-fit.js}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: cluster-watch-data}
+        - name: code
+          configMap: {name: cluster-watch-code}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cluster-watch
+  namespace: cluster-watch
+spec:
+  selector: {app: cluster-watch}
+  ports: [{port: 80, targetPort: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cluster-watch
+  namespace: cluster-watch
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: cluster.nstsdc.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: cluster-watch, port: {number: 80}}}

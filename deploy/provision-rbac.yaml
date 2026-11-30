@@ -1,0 +1,48 @@
+# Apply ONLY when switching PROVISION to "live". Without it the dashboard cannot change anything.
+# Kubernetes cannot limit these rights to "namespaces cluster-watch created", so the code enforces
+# that: it only writes to namespaces labelled app.kubernetes.io/managed-by=cluster-watch.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-watch-provision
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    verbs: ["create"]
+  # Rancher only lets a namespace be created with pod-security labels by someone holding this
+  # Rancher-defined permission. Without the labels students could run privileged containers.
+  - apiGroups: ["management.cattle.io"]
+    resources: ["projects"]
+    verbs: ["updatepsa"]
+  - apiGroups: [""]
+    resources: ["resourcequotas", "limitranges", "serviceaccounts"]
+    verbs: ["create", "update"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts/token"]
+    verbs: ["create"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["rolebindings"]
+    verbs: ["create"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["clusterroles"]
+    resourceNames: ["nst-student-edit"]
+    verbs: ["bind"]            # may hand out the existing student role, and no other
+  - apiGroups: ["apps"]
+    resources: ["deployments", "statefulsets"]
+    verbs: ["get", "list", "patch"]   # scale idle workloads to zero and back
+  # Web addresses for people's apps (APP_DOMAIN). list: an address already used anywhere in the
+  # cluster is refused. create/delete: only ever in namespaces the dashboard created.
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["ingresses"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-watch-provision
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-watch-provision}
+subjects:
+  - {kind: ServiceAccount, name: cluster-watch, namespace: cluster-watch}

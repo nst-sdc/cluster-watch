@@ -1,0 +1,27 @@
+# Lets the dashboard apply its sign-up rule to Rancher: switch a Rancher account off while no institute e-mail
+# stands behind its GitHub sign-in, and on again once there is one. Needed only when RANCHER_GATE is preview or
+# enforce. It cannot create or delete Rancher accounts, set passwords, or grant roles.
+#   apply:   kubectl apply -f deploy/rancher-gate-rbac.yaml
+#   undo:    kubectl delete -f deploy/rancher-gate-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cluster-watch-rancher-gate
+rules:
+  - apiGroups: ["management.cattle.io"]
+    resources: ["users"]
+    # manage-users is Rancher's own permission for "may change a user who holds more permissions than I do". Without
+    # it Rancher refuses every switch-off, because each ordinary user holds a small standard set the dashboard lacks.
+    # Checked on Rancher 2.15.2: with it the dashboard still cannot create or delete users, grant roles, or read passwords.
+    verbs: ["get", "list", "patch", "manage-users"]
+  - apiGroups: ["management.cattle.io"]
+    resources: ["globalrolebindings"]
+    verbs: ["list"]          # to know who is a Rancher admin, so they are never switched off
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cluster-watch-rancher-gate
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-watch-rancher-gate}
+subjects:
+  - {kind: ServiceAccount, name: cluster-watch, namespace: cluster-watch}

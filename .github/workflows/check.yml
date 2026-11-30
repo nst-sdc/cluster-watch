@@ -1,0 +1,24 @@
+name: check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - name: The server and the updater compile
+        run: python -m py_compile server.py deploy/auto_update.py
+      - name: The server starts and answers (no cluster needed)
+        run: |
+          DATA_DIR=$RUNNER_TEMP PORT=8099 OTP_TO_LOG=1 ALLOWED_EMAIL_DOMAINS=example.edu python server.py &
+          for i in $(seq 1 20); do [ "$(curl -s -o /dev/null -w '%{http_code}' localhost:8099/)" = 200 ] && exit 0; sleep 1; done; exit 1
+      - name: The page's script parses
+        run: |
+          python - <<'PY'
+          import re, subprocess, pathlib
+          html = pathlib.Path("static/index.html").read_text()
+          js = "\n".join(re.findall(r"<script>(.*?)</script>", html, re.S))
+          pathlib.Path("page.js").write_text(js)
+          subprocess.run(["node", "--check", "page.js"], check=True)
+          PY

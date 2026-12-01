@@ -5,12 +5,13 @@
 #   ./deploy/close-ssh.sh gpu-machine-1 adminlogin student1 student2
 # Whatever those people left running KEEPS RUNNING, and their files stay where they are; only signing in is closed.
 # (END_WORK=1 ./deploy/close-ssh.sh ... also ends their running programs.)
-# ALSO_ALLOW="login1 login2" ./deploy/close-ssh.sh ... keeps those logins able to sign in too (with a KEY: passwords
-# are switched off for everyone, so they need a key in place first).
+# ALSO_ALLOW="login1 login2" ./deploy/close-ssh.sh ... keeps those logins (faculty) exactly as they are: they can
+# still sign in, with their password or a key, and keep whatever sudo they have.
 # It asks once for the admin login's sudo password. Undo: delete /etc/ssh/sshd_config.d/10-admins-only.conf,
 # restart ssh, and `sudo usermod -U -e "" <login>` for each closed login. Nobody's files are deleted.
 set -eu
 HOST="${1:?ssh host}"; KEEP="${2:?admin login to keep}"; shift 2
+MATCH=""; [ -z "${ALSO_ALLOW:-}" ] || MATCH="Match User $(echo $ALSO_ALLOW | tr -s ' ' ',')\\n  PasswordAuthentication yes\\n"
 ssh -t "$HOST" "sudo END_WORK=${END_WORK:-} sh -c '
   set -eu
   test -s /home/$KEEP/.ssh/authorized_keys || { echo \"$KEEP has no SSH key here: add one first, or you will lock yourself out\" >&2; exit 1; }
@@ -22,7 +23,7 @@ ssh -t "$HOST" "sudo END_WORK=${END_WORK:-} sh -c '
     fi
     echo \"closed: \$u\"
   done
-  printf \"AllowUsers $KEEP ${ALSO_ALLOW:-}\nPasswordAuthentication no\nPermitRootLogin no\n\" > /etc/ssh/sshd_config.d/10-admins-only.conf
+  printf \"AllowUsers $KEEP ${ALSO_ALLOW:-}\nPasswordAuthentication no\nPermitRootLogin no\n$MATCH\" > /etc/ssh/sshd_config.d/10-admins-only.conf
   sshd -t && (systemctl reload ssh 2>/dev/null || systemctl reload sshd)
   if [ \"\${END_WORK:-}\" = 1 ] && snap list ollama >/dev/null 2>&1; then snap stop --disable ollama; echo \"stopped: ollama on the machine\"; fi
   echo \"GPU now:\"; nvidia-smi --query-gpu=memory.used,memory.total --format=csv,noheader

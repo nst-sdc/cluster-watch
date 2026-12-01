@@ -94,6 +94,9 @@ FOLDER_GI = int(os.environ.get("FOLDER_GI", "5"))
 FOLDER_MAX_GI = int(os.environ.get("FOLDER_MAX_GI", "100"))  # the most an admin can give one person      # size of each person's saved folder
 JOB_HOURS = (6, 72)                                     # run-once work: default and longest time limit
 WORKSPACE_IMAGE = os.environ.get("WORKSPACE_IMAGE", "codercom/code-server:4.146.0")
+# A Jupyter notebook in the browser (JupyterLab): the plain image, and the one with PyTorch and CUDA when a GPU is asked for.
+NOTEBOOK_IMAGE = os.environ.get("NOTEBOOK_IMAGE", "quay.io/jupyter/scipy-notebook:python-3.12")
+NOTEBOOK_GPU_IMAGE = os.environ.get("NOTEBOOK_GPU_IMAGE", "quay.io/jupyter/pytorch-notebook:cuda12-python-3.12")
 OWNER_EMAIL_ANNOTATION = "nst.io/email"  # on a namespace: comma-separated addresses that own its bucket
 CLUSTER_NAME = os.environ.get("CLUSTER_NAME", "Cluster")
 CLUSTER_ID = os.environ.get("CLUSTER_ID", "") or re.sub(r"\W+", "-", CLUSTER_NAME.lower()).strip("-") or "cluster"
@@ -2109,6 +2112,7 @@ class Workspace:
                 try:
                     sec = kube_as(tok, "GET", "/api/v1/namespaces/%s/secrets/%s-password" % (ns, name))
                     item["password"] = base64.b64decode(sec["data"]["password"]).decode()
+                    item["notebook"] = item["port"] == 8888
                 except (urllib.error.HTTPError, KeyError, ValueError):
                     pass
             out.append(item)
@@ -2324,7 +2328,10 @@ class Workspace:
         return not any((r.get("host") or "").lower() == host for i in items for r in i["spec"].get("rules") or [])
 
     def deploy(self, email, body):
-        kind = body.get("kind") if body.get("kind") in ("job", "workspace", "cron", "shell") else "app"
+        kind = body.get("kind") if body.get("kind") in ("job", "workspace", "notebook", "cron", "shell") else "app"
+        notebook = kind == "notebook"   # a workspace that opens JupyterLab instead of VS Code
+        if notebook:
+            kind = "workspace"
         name, image = str(body.get("name", "")).strip().lower(), str(body.get("image", "")).strip()
         command, folder = str(body.get("command", "")).strip(), bool(body.get("folder"))
         shell, schedule = kind == "shell", " ".join(str(body.get("schedule", "")).split())
@@ -2337,7 +2344,10 @@ class Workspace:
             return "Name: lowercase letters, digits and dashes, starting with a letter (at most 40)."
         if kind == "workspace":
             image, command, folder = WORKSPACE_IMAGE, "", True
-            body = dict(body, port=8080, cpu=body.get("cpu") or 1, mem_mi=body.get("mem_mi") or 2048, env={})
+            if notebook:
+                image = NOTEBOOK_GPU_IMAGE if str(body.get("gpu") or "0").strip() not in ("0", "0.0", "") else NOTEBOOK_IMAGE
+            body = dict(body, port=8888 if notebook else 8080, cpu=body.get("cpu") or 1, mem_mi=body.get("mem_mi") or 2048, env={},
+                        gpu=body.get("gpu") if notebook else 0)
         if not self.IMAGE.fullmatch(image):
             return "That does not look like a container image name."
         try:
@@ -2442,6 +2452,10 @@ class Workspace:
             ctr["command"] = ["/usr/bin/entrypoint.sh", "--bind-addr", "0.0.0.0:8080", "--disable-telemetry",
                               "--user-data-dir", "/data/.code-server", "--extensions-dir", "/data/.code-server/extensions", "/data"]
             ctr["env"] = [{"name": "PASSWORD", "valueFrom": {"secretKeyRef": {"name": name + "-password", "key": "password"}}}]
+            if notebook:   # JupyterLab opening in the saved folder; the password shown on the dashboard is its sign-in token
+                ctr["command"] = ["start-notebook.py", "--ServerApp.ip=0.0.0.0", "--ServerApp.port=8888", "--ServerApp.root_dir=/data"]
+                ctr["env"] = [{"name": "JUPYTER_TOKEN", "valueFrom": {"secretKeyRef": {"name": name + "-password", "key": "password"}}},
+                              {"name": "HOME", "value": "/data"}, {"name": "SHELL", "value": "/bin/bash"}]
         if folder:
             # One folder per person, kept until they remove it. Everything that mounts it runs on the
             # same machine, because the volume can only be attached to one machine at a time.

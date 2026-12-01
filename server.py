@@ -522,8 +522,12 @@ class Collector:
             bid, kind = ns_owner.get(ns, (ns, "project"))
             if ns in SPLIT_NAMESPACES and "-" in meta["name"]:
                 bid, kind = meta["name"].split("-", 1)[0].lower(), "user"
+            hub_user = (meta.get("labels") or {}).get("hub.jupyter.org/username")
+            if hub_user:   # a JupyterHub notebook: it is that person's work, though it lives in the hub's shared namespace
+                bid, kind = hub_user.lower(), "user"
             b = bucket(bid, kind)
-            b["_ns"].add(ns)
+            if not hub_user:   # the hub's namespace is never counted as theirs (nothing there is handed over to them)
+                b["_ns"].add(ns)
             if phase == "Succeeded":  # finished job pods: counted, not listed
                 b["done"] += 1
                 continue

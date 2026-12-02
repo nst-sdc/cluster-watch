@@ -461,7 +461,9 @@ function updateCard(el, b, c) {
       ? (b.ready ? `<span class="chip ${b.load >= .8 ? "bad" : b.load >= .5 ? "warn" : ""}">${b.load >= .8 ? "Busy" : b.load >= .5 ? "Moderate" : "Quiet"} · ${(b.load * 100).toFixed(0)}%</span><span class="chip num">${b.running} pods</span>`
                  : `<span class="chip bad">not responding</span>`) +
         (b.gpuInfo ? `<span class="chip num">GPU ${b.gpuInfo.util.toFixed(0)}% · ${mem(b.gpuInfo.mem_used)}${b.gpuInfo.temp ? " · " + b.gpuInfo.temp.toFixed(0) + "°C" : ""}</span>` : b.gpuName ? `<span class="chip">GPU</span>` : "")
-      : `<span class="chip num">${b.running} running</span>`) +
+      : (b.running && b.cpu < 0.02   // switched on, but nothing inside is computing right now
+          ? `<span class="chip num" title="Switched on and holding its reserved cores and memory, but using almost no CPU right now">${b.running} on · idle</span>`
+          : `<span class="chip num">${b.running} running</span>`)) +
     (b.pending ? `<span class="chip warn num">${b.pending} waiting</span>` : "") +
     (state && state.admin && b.kind === "project" && !b.cluster && !((state.emails || {})[b.id] || []).length ? `<span class="chip warn" title="No owner on record. Only admins see it; it is never stopped automatically.">no owner</span>` : "") +
     (b.blocked ? `<span class="chip bad num" title="The cluster is full; these start when space frees up">${b.blocked} waiting for space</span>` : "") +

@@ -3497,6 +3497,47 @@ class Streams:
 
 STREAMS = Streams()
 SHELL = "command -v bash >/dev/null 2>&1 && exec bash; exec sh"
+# "VS Code" on a running container: fetches Microsoft's VS Code CLI into the saved folder, signs the person in with
+# GitHub once (a one-time code typed at github.com), and leaves a tunnel running that their desktop VS Code connects
+# to. The container dials out, so nothing is opened to the outside. Runs in the same terminal window, as them.
+VSCODE_TUNNEL = r'''D=/data/.vscode-tunnel; { [ -d /data ] && [ -w /data ]; } || D=/tmp/.vscode-tunnel
+mkdir -p "$D" && cd "$D" || { echo "There is no folder here to keep the connector in."; exit 1; }
+C="./code --cli-data-dir $D/cli"
+if [ ! -x ./code ]; then
+  echo "Fetching the VS Code connector (about 10 MB, only the first time)..."
+  case "$(uname -m)" in aarch64|arm64) A=arm64;; *) A=x64;; esac
+  if [ -f /etc/alpine-release ]; then O=cli-alpine-$A; else O=cli-linux-$A; fi
+  U="https://update.code.visualstudio.com/latest/$O/stable"
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$U" -o code.tgz
+  elif command -v wget >/dev/null 2>&1; then wget -qO code.tgz "$U"
+  elif command -v python3 >/dev/null 2>&1; then python3 -c "import sys,urllib.request;urllib.request.urlretrieve(sys.argv[1],'code.tgz')" "$U"
+  else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
+    && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
+fi
+if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; then
+  echo "This container is already connected as \"$NAME\"."
+else
+  if ! $C tunnel user show >/dev/null 2>&1; then
+    echo "One-time sign-in: open the link below, enter the code, and approve with your GitHub account."
+    $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
+  fi
+  nohup $C tunnel --accept-server-license-terms --name "$NAME" >tunnel.log 2>&1 &
+  echo $! >pid
+  sleep 4
+fi
+echo
+echo "Ready. In VS Code on your laptop: install the \"Remote - Tunnels\" extension, press F1,"
+echo "choose \"Remote-Tunnels: Connect to Tunnel\", sign in with the same GitHub account, and pick \"$NAME\"."
+echo "Or open it in a browser: https://vscode.dev/tunnel/$NAME"
+echo "You can close this window; the connection stays up until this container restarts."
+echo
+exec tail -n 15 -f tunnel.log'''
+
+
+def tunnel_name(pod):
+    """The name the container shows up under in VS Code: the work's own name (at most 20 characters)."""
+    m = re.fullmatch(r"(.+?)-[a-z0-9]{5,10}-[a-z0-9]{5}", pod)
+    return re.sub(r"[^a-z0-9-]", "-", (m.group(1) if m else pod))[:20].strip("-") or "workspace"
 
 # ---------------------------------------------------------------- http
 
@@ -3583,7 +3624,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path in ("/ws/term", "/ws/logs"):
+        if path in ("/ws/term", "/ws/logs", "/ws/code"):
             return self._ws(path)
         if path.startswith("/static/"):
             name = path[8:]
@@ -3754,7 +3795,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/me/stream":  # where the browser should connect for a terminal or logs on another cluster
                 kind, pod = qs.get("kind", [""])[0], qs.get("pod", [""])[0]
                 base = next((c.get("url") for c in PEERCACHE.list() if c["id"] == cid and not c["self"]), "") or (peer or {}).get("url", "")
-                if not peer or kind not in ("term", "logs") or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?", pod) or email in ADMIN_EMAILS:
+                if not peer or kind not in ("term", "logs", "code") or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?", pod) or email in ADMIN_EMAILS:
                     return self._json(400, {"error": "bad request"})
                 return self._json(200, {"url": "%s/ws/%s?pod=%s&ticket=%s" % (
                     re.sub(r"^http", "ws", base.rstrip("/")), kind, pod, urllib.parse.quote(FED.ticket(email, kind, pod)))})
@@ -3820,12 +3861,13 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(
                 (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode())
             self.end_headers()
-            term = path == "/ws/term"
+            term = path in ("/ws/term", "/ws/code")
             if term:
-                q = urllib.parse.urlencode([("command", "sh"), ("command", "-c"), ("command", SHELL), ("stdin", "true"),
+                run = SHELL if path == "/ws/term" else "NAME=%s\n%s" % (tunnel_name(pod), VSCODE_TUNNEL)
+                q = urllib.parse.urlencode([("command", "sh"), ("command", "-c"), ("command", run), ("stdin", "true"),
                                             ("stdout", "true"), ("stderr", "true"), ("tty", "true")])
                 ks, status, rest = kube_stream(tok, "/api/v1/namespaces/%s/pods/%s/exec?%s" % (ns, pod, q), upgrade=True)
-                AUTH.log(email, "opened terminal", "%s/%s" % (ns, pod), self._ip())
+                AUTH.log(email, "opened terminal" if path == "/ws/term" else "connected VS Code", "%s/%s" % (ns, pod), self._ip())
             else:
                 ks, status, rest = kube_stream(tok, "/api/v1/namespaces/%s/pods/%s/log?follow=true&tailLines=500" % (ns, pod))
             if status != (101 if term else 200):

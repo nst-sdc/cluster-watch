@@ -1078,7 +1078,7 @@ function workTable() {
       <td class="wraps">${esc(a.image)}${a.folder ? "<br>saved folder at /data" : ""}</td>
       <td class="${cls}" style="white-space:normal;min-width:200px">${text}${hint}</td>
       <td class="dim" style="white-space:normal">${reach}</td>
-      <td>${live ? `<button class="btn" data-term="${esc(pod.name)}" ${at}>Terminal</button> ` : ""}${pod ? `<button class="btn" data-logs="${esc(pod.name)}" ${at}>Logs</button> ` : ""}${acts(a, at)}</td></tr>`;
+      <td>${live ? `<button class="btn" data-term="${esc(pod.name)}" ${at}>Terminal</button> ${a.kind !== "shell" ? `<button class="btn" data-code="${esc(pod.name)}" ${at} title="Work in this container from VS Code on your own laptop">VS Code</button> ` : ""}` : ""}${pod ? `<button class="btn" data-logs="${esc(pod.name)}" ${at}>Logs</button> ` : ""}${acts(a, at)}</td></tr>`;
   })).join("");
   const notes = workAll.map(d => (d.folder ? `<p class="note">Your saved folder${multi ? " on " + esc(d.name) : ""} (${esc(d.folder.size.replace("Gi", " GiB"))}) appears at <b>/data</b> in everything started with it attached${multi ? " there" : ""}, and is kept when those stop. <button class="btn" data-folder="${esc(d.self ? "" : d.id)}" style="padding:3px 9px;font-size:13px">Delete folder</button></p>` : "") +
     (!d.self && d.quota ? `<p class="note"><strong>${esc(d.name)}:</strong> you can use up to ${cores(d.quota.cpu_lim)} cores and ${d.quota.mem_lim_gi} GiB there${d.quota.gpu ? ", and " + d.quota.gpu + " GPU" : ""}.${(d.requests || []).some(r => r.status === "pending") ? " A request for more is waiting for an admin." : ""}</p>` : "")).join("");
@@ -1213,11 +1213,12 @@ function streamDialog(title, html) {
   $("#dBody").innerHTML = html;
   if (!$("#detail").open) $("#detail").showModal();
 }
-async function openTerminal(pod, name, cluster, space) {
-  streamDialog(name + " — terminal", `<div id="termBox" style="height:60vh;background:#101514;border-radius:10px;padding:8px;overflow:hidden"></div>
-    <p class="note">A shell inside your running container. Only files under <b>/data</b> (if you attached your saved folder) are kept when it restarts.</p>`);
+async function openTerminal(pod, name, cluster, space, code) {
+  streamDialog(name + (code ? " — connect VS Code" : " — terminal"), `<div id="termBox" style="height:60vh;background:#101514;border-radius:10px;padding:8px;overflow:hidden"></div>
+    <p class="note">${code ? `This links the container to VS Code on your laptop. The first time, it shows a code: open <a href="https://github.com/login/device" target="_blank" rel="noopener" style="color:var(--ink)">github.com/login/device</a>, enter it and approve. Then in VS Code install the <b>Remote - Tunnels</b> extension, press F1, choose <b>Connect to Tunnel</b> and pick this container. After a restart, press <b>VS Code</b> here once more.`
+      : `A shell inside your running container. Only files under <b>/data</b> (if you attached your saved folder) are kept when it restarts.`}</p>`);
   let url;
-  try { await needXterm(); url = await streamURL("term", pod, cluster, space); } catch (e) { if ($("#termBox")) $("#termBox").textContent = "The terminal could not be opened. Reload the page and try again."; return; }
+  try { await needXterm(); url = await streamURL(code ? "code" : "term", pod, cluster, space); } catch (e) { if ($("#termBox")) $("#termBox").textContent = "The terminal could not be opened. Reload the page and try again."; return; }
   const box = $("#termBox");
   if (!box || stream) return;
   const term = new Terminal({cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace,Menlo,Consolas,monospace", theme: {background: "#101514"}, scrollback: 5000});
@@ -1296,7 +1297,7 @@ document.addEventListener("click", async e => {
         <p class="note">What the cluster did with it, newest first: scheduling, image download, starts, stops and failures. Kept for about an hour.</p>`;
     return;
   }
-  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), fd = e.target.closest("[data-folder]");
+  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), vc = e.target.closest("[data-code]"), fd = e.target.closest("[data-folder]");
   if (a) {
     const [name, action] = a.dataset.app.split("|");
     if (action === "delete" && !confirm(`Remove ${name}? It stops and is deleted. Your saved folder is kept.`)) return;
@@ -1312,6 +1313,7 @@ document.addEventListener("click", async e => {
     return refreshWork();
   }
   if (t) return openTerminal(t.dataset.term, t.dataset.title, t.dataset.c, t.dataset.s);
+  if (vc) return openTerminal(vc.dataset.code, vc.dataset.title, vc.dataset.c, vc.dataset.s, true);
   if (l) return openLogs(l.dataset.logs, l.dataset.title, l.dataset.c, l.dataset.s);
 });
 

@@ -1,0 +1,22 @@
+{
+  "type": "start",
+  "title": "A Jupyter notebook (JupyterLab in your browser)",
+  "tag": "Jupyter notebook",
+  "help": "Opens JupyterLab at your web address, protected by a password shown here. Your notebooks and files live in your saved folder, so they are still there after a Stop and Start. Ask for a GPU share below to get the image with PyTorch and CUDA.",
+  "image": "quay.io/jupyter/scipy-notebook:python-3.12",
+  "gpu_image": "quay.io/jupyter/pytorch-notebook:cuda12-python-3.12",
+  "port": 8888,
+  "command": [
+    "start-notebook.py",
+    "--ServerApp.ip=0.0.0.0",
+    "--ServerApp.port=8888",
+    "--ServerApp.root_dir=/data"
+  ],
+  "password_env": "JUPYTER_TOKEN",
+  "env": {
+    "HOME": "/data",
+    "SHELL": "/bin/bash"
+  },
+  "name": "notebook",
+  "placeholder": "yourname-lab"
+}

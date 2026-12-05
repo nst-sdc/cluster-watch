@@ -1,0 +1,10 @@
+{
+  "type": "connect",
+  "title": "VS Code",
+  "about": "Work in this container from VS Code on your own laptop",
+  "note": "This links the container to VS Code on your laptop. The first time, it shows a code: open github.com/login/device, enter it and approve. Then in VS Code install the \"Remote - Tunnels\" extension, press F1, choose \"Connect to Tunnel\" and pick this container. After a restart, press VS Code here once more.",
+  "script": "vscode.sh",
+  "skip": [
+    "shell"
+  ]
+}

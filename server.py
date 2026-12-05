@@ -94,9 +94,6 @@ FOLDER_GI = int(os.environ.get("FOLDER_GI", "5"))
 FOLDER_MAX_GI = int(os.environ.get("FOLDER_MAX_GI", "100"))  # the most an admin can give one person      # size of each person's saved folder
 JOB_HOURS = (6, 72)                                     # run-once work: default and longest time limit
 WORKSPACE_IMAGE = os.environ.get("WORKSPACE_IMAGE", "codercom/code-server:4.146.0")
-# A Jupyter notebook in the browser (JupyterLab): the plain image, and the one with PyTorch and CUDA when a GPU is asked for.
-NOTEBOOK_IMAGE = os.environ.get("NOTEBOOK_IMAGE", "quay.io/jupyter/scipy-notebook:python-3.12")
-NOTEBOOK_GPU_IMAGE = os.environ.get("NOTEBOOK_GPU_IMAGE", "quay.io/jupyter/pytorch-notebook:cuda12-python-3.12")
 OWNER_EMAIL_ANNOTATION = "nst.io/email"  # on a namespace: comma-separated addresses that own its bucket
 CLUSTER_NAME = os.environ.get("CLUSTER_NAME", "Cluster")
 CLUSTER_ID = os.environ.get("CLUSTER_ID", "") or re.sub(r"\W+", "-", CLUSTER_NAME.lower()).strip("-") or "cluster"
@@ -2112,7 +2109,7 @@ class Workspace:
                 try:
                     sec = kube_as(tok, "GET", "/api/v1/namespaces/%s/secrets/%s-password" % (ns, name))
                     item["password"] = base64.b64decode(sec["data"]["password"]).decode()
-                    item["notebook"] = item["port"] == 8888
+                    item["plugin"] = (d["metadata"].get("labels") or {}).get(PLUGIN_LABEL, "")
                 except (urllib.error.HTTPError, KeyError, ValueError):
                     pass
             out.append(item)
@@ -2304,7 +2301,7 @@ class Workspace:
         out = {"cluster_id": CLUSTER_ID, "cluster_name": CLUSTER_NAME, "provision": PROVISION, "folder_gi": FOLDER_GI,
                "domain": APP_DOMAIN, "job_hours": JOB_HOURS, "gpu": 0, "gpu_free": COLLECTOR.gpu_free, "account": None,
                "gpu_unit_mib": GPU_MEM_MIB, "gpu_per_card": GPU_PER_CARD,
-               "namespace": "", "apps": [], "pods": [], "folder": None}
+               "namespace": "", "apps": [], "pods": [], "folder": None, "plugins": PLUGINS_PUBLIC}
         if PROV.mine(email).get("account"):
             PROV.adopt(email)
         mine = PROV.mine(email)
@@ -2328,10 +2325,13 @@ class Workspace:
         return not any((r.get("host") or "").lower() == host for i in items for r in i["spec"].get("rules") or [])
 
     def deploy(self, email, body):
-        kind = body.get("kind") if body.get("kind") in ("job", "workspace", "notebook", "cron", "shell") else "app"
-        notebook = kind == "notebook"   # a workspace that opens JupyterLab instead of VS Code
-        if notebook:
-            kind = "workspace"
+        tpl = None   # a start plugin: a workspace that opens that plugin's web page instead of VS Code
+        if str(body.get("kind", "")).startswith("plugin:"):
+            tpl = PLUGINS.get(str(body["kind"])[7:])
+            if not tpl or tpl["type"] != "start":
+                return "That option is not available on this cluster."
+            body = dict(body, kind="workspace")
+        kind = body.get("kind") if body.get("kind") in ("job", "workspace", "cron", "shell") else "app"
         name, image = str(body.get("name", "")).strip().lower(), str(body.get("image", "")).strip()
         command, folder = str(body.get("command", "")).strip(), bool(body.get("folder"))
         shell, schedule = kind == "shell", " ".join(str(body.get("schedule", "")).split())
@@ -2344,10 +2344,11 @@ class Workspace:
             return "Name: lowercase letters, digits and dashes, starting with a letter (at most 40)."
         if kind == "workspace":
             image, command, folder = WORKSPACE_IMAGE, "", True
-            if notebook:
-                image = NOTEBOOK_GPU_IMAGE if str(body.get("gpu") or "0").strip() not in ("0", "0.0", "") else NOTEBOOK_IMAGE
-            body = dict(body, port=8888 if notebook else 8080, cpu=body.get("cpu") or 1, mem_mi=body.get("mem_mi") or 2048, env={},
-                        gpu=body.get("gpu") if notebook else 0)
+            if tpl:
+                wants_gpu = tpl["gpu"] and str(body.get("gpu") or "0").strip() not in ("0", "0.0", "")
+                image = tpl["gpu_image"] if wants_gpu and tpl["gpu_image"] else tpl["image"]
+            body = dict(body, port=tpl["port"] if tpl else 8080, cpu=body.get("cpu") or 1, mem_mi=body.get("mem_mi") or 2048, env={},
+                        gpu=body.get("gpu") if tpl and tpl["gpu"] else 0)
         if not self.IMAGE.fullmatch(image):
             return "That does not look like a container image name."
         try:
@@ -2452,10 +2453,13 @@ class Workspace:
             ctr["command"] = ["/usr/bin/entrypoint.sh", "--bind-addr", "0.0.0.0:8080", "--disable-telemetry",
                               "--user-data-dir", "/data/.code-server", "--extensions-dir", "/data/.code-server/extensions", "/data"]
             ctr["env"] = [{"name": "PASSWORD", "valueFrom": {"secretKeyRef": {"name": name + "-password", "key": "password"}}}]
-            if notebook:   # JupyterLab opening in the saved folder; the password shown on the dashboard is its sign-in token
-                ctr["command"] = ["start-notebook.py", "--ServerApp.ip=0.0.0.0", "--ServerApp.port=8888", "--ServerApp.root_dir=/data"]
-                ctr["env"] = [{"name": "JUPYTER_TOKEN", "valueFrom": {"secretKeyRef": {"name": name + "-password", "key": "password"}}},
-                              {"name": "HOME", "value": "/data"}, {"name": "SHELL", "value": "/bin/bash"}]
+            if tpl:   # the plugin's own program; the password shown on the dashboard reaches it in the variable it names
+                labels[PLUGIN_LABEL] = tpl["id"]
+                ctr.pop("command", None)
+                if tpl["command"]:
+                    ctr["command"] = list(tpl["command"])
+                ctr["env"] = ([{"name": tpl["password_env"], "valueFrom": {"secretKeyRef": {"name": name + "-password", "key": "password"}}}]
+                              if tpl["password_env"] else []) + [{"name": k, "value": v} for k, v in tpl["env"].items()]
         if folder:
             # One folder per person, kept until they remove it. Everything that mounts it runs on the
             # same machine, because the volume can only be attached to one machine at a time.
@@ -3497,45 +3501,93 @@ class Streams:
 
 STREAMS = Streams()
 SHELL = "command -v bash >/dev/null 2>&1 && exec bash; exec sh"
-# "VS Code" on a running container: fetches Microsoft's VS Code CLI into the saved folder, signs the person in with
-# GitHub once (a one-time code typed at github.com), and leaves a tunnel running that their desktop VS Code connects
-# to. The container dials out, so nothing is opened to the outside. Runs in the same terminal window, as them.
-VSCODE_TUNNEL = r'''D=/data/.vscode-tunnel; { [ -d /data ] && [ -w /data ]; } || D=/tmp/.vscode-tunnel
-mkdir -p "$D" && cd "$D" || { echo "There is no folder here to keep the connector in."; exit 1; }
-C="./code --cli-data-dir $D/cli"
-if [ ! -x ./code ]; then
-  echo "Fetching the VS Code connector (about 10 MB, only the first time)..."
-  case "$(uname -m)" in aarch64|arm64) A=arm64;; *) A=x64;; esac
-  if [ -f /etc/alpine-release ]; then O=cli-alpine-$A; else O=cli-linux-$A; fi
-  U="https://update.code.visualstudio.com/latest/$O/stable"
-  if command -v curl >/dev/null 2>&1; then curl -fsSL "$U" -o code.tgz
-  elif command -v wget >/dev/null 2>&1; then wget -qO code.tgz "$U"
-  elif command -v python3 >/dev/null 2>&1; then python3 -c "import sys,urllib.request;urllib.request.urlretrieve(sys.argv[1],'code.tgz')" "$U"
-  else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
-    && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
-fi
-if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; then
-  echo "This container is already connected as \"$NAME\"."
-else
-  if ! $C tunnel user show >/dev/null 2>&1; then
-    echo "One-time sign-in: open the link below, enter the code, and approve with your GitHub account."
-    $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
-  fi
-  nohup $C tunnel --accept-server-license-terms --name "$NAME" >tunnel.log 2>&1 &
-  echo $! >pid
-  sleep 4
-fi
-echo
-echo "Ready. In VS Code on your laptop: install the \"Remote - Tunnels\" extension, press F1,"
-echo "choose \"Remote-Tunnels: Connect to Tunnel\", sign in with the same GitHub account, and pick \"$NAME\"."
-echo "Or open it in a browser: https://vscode.dev/tunnel/$NAME"
-echo "You can close this window; the connection stays up until this container restarts."
-echo
-exec tail -n 15 -f tunnel.log'''
+# Plugins: the ways of using the cluster that are not built in. Each is a small file under plugins/ in the repository
+# (see plugins/README.md), so a student can add one with a pull request. They hold no code that runs in the dashboard:
+#   connect - a button on a running container that runs the plugin's script inside it, in the terminal window
+#   start   - a choice in the start form: an image that serves a web page, opened at the person's web address
+# Either way the work is the person's own container in their own namespace, so it is counted and limited as usual.
+PLUGIN_LABEL = "cluster-watch/plugin"
+_ENVNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}")
+_PIMAGE = re.compile(r"[a-z0-9]([a-z0-9._/:@-]{0,250}[a-z0-9])?")
+
+
+def read_plugins(folder):
+    """The plugin files of a folder as one dict, each script read into "run". Used by the dashboard when it runs from
+    a checkout, and by the deploy tools to make the single plugins.json a cluster is given."""
+    out = {}
+    for fn in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if fn.endswith(".json"):
+            try:
+                p = json.load(open(os.path.join(folder, fn)))
+                if p.get("script"):
+                    p["run"] = open(os.path.join(folder, os.path.basename(str(p["script"])))).read()
+                out[fn[:-5]] = p
+            except (OSError, ValueError, AttributeError) as e:
+                print("plugin %s skipped: %s" % (fn, e), flush=True)
+    return out
+
+
+def clean_plugin(pid, p):
+    """One plugin, checked and cut down to the fields we use; raises ValueError saying what is wrong with it."""
+    def text(key, most, need=False):
+        v = p.get(key, "")
+        if not isinstance(v, str) or len(v) > most or (need and not v.strip()):
+            raise ValueError("%s: %s" % (key, "missing" if need and not v else "must be text of at most %d characters" % most))
+        return v.strip()
+    if not isinstance(p, dict) or not re.fullmatch(r"[a-z][a-z0-9-]{1,30}", pid):
+        raise ValueError("the file name must be lowercase letters, digits and dashes")
+    out = {"id": pid, "type": p.get("type"), "title": text("title", 60, True), "about": text("about", 200)}
+    if out["type"] == "connect":
+        run = p.get("run", "")
+        if not isinstance(run, str) or not run.strip() or len(run) > 8000:
+            raise ValueError("script: missing, or longer than 8000 characters")
+        skip = p.get("skip") or []
+        if not isinstance(skip, list) or not all(isinstance(k, str) for k in skip):
+            raise ValueError("skip: must be a list of kinds")
+        out.update(run=run, note=text("note", 700), skip=skip[:10])
+    elif out["type"] == "start":
+        image, gpu_image, cmd, env = text("image", 255, True), text("gpu_image", 255), p.get("command") or [], p.get("env") or {}
+        if not _PIMAGE.fullmatch(image) or (gpu_image and not _PIMAGE.fullmatch(gpu_image)):
+            raise ValueError("image: does not look like a container image name")
+        if not isinstance(p.get("port"), int) or not 1 <= p["port"] <= 65535:
+            raise ValueError("port: the port the web page is served on, 1 to 65535")
+        if not isinstance(cmd, list) or len(cmd) > 30 or not all(isinstance(c, str) and len(c) <= 500 for c in cmd):
+            raise ValueError("command: must be a list of words")
+        if not isinstance(env, dict) or len(env) > 20 or not all(_ENVNAME.fullmatch(str(k)) and isinstance(v, str) and len(v) <= 500 for k, v in env.items()):
+            raise ValueError("env: must be names and text values")
+        pw = text("password_env", 60)
+        if pw and not _ENVNAME.fullmatch(pw):
+            raise ValueError("password_env: not a variable name")
+        out.update(image=image, gpu_image=gpu_image, gpu=bool(gpu_image or p.get("gpu") is True), port=p["port"], command=cmd, env=env,
+                   password_env=pw, help=text("help", 700), tag=text("tag", 30) or out["title"][:30], name=text("name", 30),
+                   placeholder=text("placeholder", 30))
+    else:
+        raise ValueError('type: must be "connect" or "start"')
+    return out
+
+
+def load_plugins():
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:   # a cluster is given one bundled file; a checkout has the folder itself
+        raw = json.load(open(os.path.join(here, "plugins.json")))
+    except (OSError, ValueError):
+        raw = read_plugins(os.path.join(here, "plugins"))
+    out = {}
+    for pid, p in sorted(raw.items() if isinstance(raw, dict) else []):
+        try:
+            out[pid] = clean_plugin(pid, p)
+        except ValueError as e:   # one bad plugin never takes the others, or the dashboard, down
+            print("plugin %s skipped: %s" % (pid, e), flush=True)
+    return out
+
+
+PLUGINS = load_plugins()
+PLUGINS_PUBLIC = [{k: v for k, v in p.items() if k not in ("run", "command", "env", "password_env", "image", "gpu_image", "port")}
+                  for p in PLUGINS.values()]   # what the page needs to draw them
 
 
 def tunnel_name(pod):
-    """The name the container shows up under in VS Code: the work's own name (at most 20 characters)."""
+    """What a connect plugin's script gets as $NAME: the work's own name, at most 20 characters."""
     m = re.fullmatch(r"(.+?)-[a-z0-9]{5,10}-[a-z0-9]{5}", pod)
     return re.sub(r"[^a-z0-9-]", "-", (m.group(1) if m else pod))[:20].strip("-") or "workspace"
 
@@ -3624,7 +3676,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if path in ("/ws/term", "/ws/logs", "/ws/code"):
+        if path in ("/ws/term", "/ws/logs", "/ws/plug"):
             return self._ws(path)
         if path.startswith("/static/"):
             name = path[8:]
@@ -3795,7 +3847,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/me/stream":  # where the browser should connect for a terminal or logs on another cluster
                 kind, pod = qs.get("kind", [""])[0], qs.get("pod", [""])[0]
                 base = next((c.get("url") for c in PEERCACHE.list() if c["id"] == cid and not c["self"]), "") or (peer or {}).get("url", "")
-                if not peer or kind not in ("term", "logs", "code") or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?", pod) or email in ADMIN_EMAILS:
+                if not peer or kind not in ("term", "logs", "plug") or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?", pod) or email in ADMIN_EMAILS:
                     return self._json(400, {"error": "bad request"})
                 return self._json(200, {"url": "%s/ws/%s?pod=%s&ticket=%s" % (
                     re.sub(r"^http", "ws", base.rstrip("/")), kind, pod, urllib.parse.quote(FED.ticket(email, kind, pod)))})
@@ -3861,13 +3913,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(
                 (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode())
             self.end_headers()
-            term = path in ("/ws/term", "/ws/code")
+            term = path in ("/ws/term", "/ws/plug")
+            plug = PLUGINS.get(qs.get("plugin", [""])[0]) if path == "/ws/plug" else None
+            if path == "/ws/plug" and (not plug or plug["type"] != "connect"):
+                self._ws_send(2, b"\r\nThat option is not available on this cluster.\r\n")
+                return self._ws_send(8, b"\x03\xe8")
             if term:
-                run = SHELL if path == "/ws/term" else "NAME=%s\n%s" % (tunnel_name(pod), VSCODE_TUNNEL)
+                run = "NAME=%s\n%s" % (tunnel_name(pod), plug["run"]) if plug else SHELL
                 q = urllib.parse.urlencode([("command", "sh"), ("command", "-c"), ("command", run), ("stdin", "true"),
                                             ("stdout", "true"), ("stderr", "true"), ("tty", "true")])
                 ks, status, rest = kube_stream(tok, "/api/v1/namespaces/%s/pods/%s/exec?%s" % (ns, pod, q), upgrade=True)
-                AUTH.log(email, "opened terminal" if path == "/ws/term" else "connected VS Code", "%s/%s" % (ns, pod), self._ip())
+                AUTH.log(email, "used plugin: " + plug["id"] if plug else "opened terminal", "%s/%s" % (ns, pod), self._ip())
             else:
                 ks, status, rest = kube_stream(tok, "/api/v1/namespaces/%s/pods/%s/log?follow=true&tailLines=500" % (ns, pod))
             if status != (101 if term else 200):

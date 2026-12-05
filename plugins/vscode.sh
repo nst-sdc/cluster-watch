@@ -1,0 +1,33 @@
+# Runs inside the student's own container when they press "VS Code". $NAME is the work's name (at most 20 characters).
+D=/data/.vscode-tunnel; { [ -d /data ] && [ -w /data ]; } || D=/tmp/.vscode-tunnel
+mkdir -p "$D" && cd "$D" || { echo "There is no folder here to keep the connector in."; exit 1; }
+C="./code --cli-data-dir $D/cli"
+if [ ! -x ./code ]; then
+  echo "Fetching the VS Code connector (about 10 MB, only the first time)..."
+  case "$(uname -m)" in aarch64|arm64) A=arm64;; *) A=x64;; esac
+  if [ -f /etc/alpine-release ]; then O=cli-alpine-$A; else O=cli-linux-$A; fi
+  U="https://update.code.visualstudio.com/latest/$O/stable"
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$U" -o code.tgz
+  elif command -v wget >/dev/null 2>&1; then wget -qO code.tgz "$U"
+  elif command -v python3 >/dev/null 2>&1; then python3 -c "import sys,urllib.request;urllib.request.urlretrieve(sys.argv[1],'code.tgz')" "$U"
+  else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
+    && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
+fi
+if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; then
+  echo "This container is already connected as \"$NAME\"."
+else
+  if ! $C tunnel user show >/dev/null 2>&1; then
+    echo "One-time sign-in: open the link below, enter the code, and approve with your GitHub account."
+    $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
+  fi
+  nohup $C tunnel --accept-server-license-terms --name "$NAME" >tunnel.log 2>&1 &
+  echo $! >pid
+  sleep 4
+fi
+echo
+echo "Ready. In VS Code on your laptop: install the \"Remote - Tunnels\" extension, press F1,"
+echo "choose \"Remote-Tunnels: Connect to Tunnel\", sign in with the same GitHub account, and pick \"$NAME\"."
+echo "Or open it in a browser: https://vscode.dev/tunnel/$NAME"
+echo "You can close this window; the connection stays up until this container restarts."
+echo
+exec tail -n 15 -f tunnel.log

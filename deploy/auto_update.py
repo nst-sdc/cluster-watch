@@ -1,7 +1,7 @@
 """Keeps a cluster's dashboard on the latest commit of the main branch. Runs every few minutes as a CronJob
 (deploy/auto-update.yaml), inside the cluster, with permission only over the dashboard's own code and deployment.
 
-It deploys CODE only: server.py and static/. Changes under deploy/ (permissions, settings) are never applied
+It deploys CODE only: server.py, static/ and plugins/ (bundled into one plugins.json). Changes under deploy/ (permissions, settings) are never applied
 automatically - a merged pull request cannot give the dashboard more power; an admin applies those by hand.
 If the new code does not compile, or the dashboard does not come back healthy, the previous code is put back
 and that commit is not tried again."""
@@ -48,6 +48,22 @@ def roll(data, commit, note):
     return False
 
 
+def plugins(tar, root):
+    """plugins/ as one file. A plugin that cannot be read is left out; the dashboard checks each one again itself."""
+    out, pre = {}, root + "/plugins/"
+    names = set(tar.getnames())
+    for n in sorted(names):
+        if n.startswith(pre) and n.endswith(".json") and "/" not in n[len(pre):]:
+            try:
+                p = json.loads(tar.extractfile(n).read().decode())
+                if p.get("script"):
+                    p["run"] = tar.extractfile(pre + os.path.basename(str(p["script"]))).read().decode()
+                out[n[len(pre):-5]] = p
+            except (ValueError, KeyError, AttributeError) as e:
+                print("plugin %s left out: %s" % (n, e))
+    return json.dumps(out, indent=1, sort_keys=True)
+
+
 def main():
     # The plain download link, not the GitHub API: the API allows only 60 anonymous calls an hour per network address,
     # and a whole campus shares one. The archive carries the commit it was made from.
@@ -64,6 +80,7 @@ def main():
         return print("%s failed before and was put back; trying it again in an hour, or sooner if a newer commit arrives" % sha[:9])
     root = tar.getnames()[0].split("/")[0]
     new = {key: tar.extractfile("%s/%s" % (root, path)).read().decode() for key, path in FILES.items()}
+    new["plugins.json"] = plugins(tar, root)
     old = kube("GET", CM).get("data") or {}
     if all(old.get(k) == v for k, v in new.items()) and (running or notes.get("cluster-watch/commit-seen")):
         # only docs or deploy/ changed: nothing to roll out, so nobody is interrupted

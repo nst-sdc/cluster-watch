@@ -1057,7 +1057,7 @@ function acts(a, at) {
     `<button class="btn" data-events="${esc(a.name)}" ${at}>History</button> ` + b("delete", "Remove");
 }
 function workTable() {
-  const multi = workAll.length > 1, kindTag = {job: "runs once", workspace: "workspace", notebook: "Jupyter notebook", cron: "scheduled job", shell: "kubectl shell"};
+  const multi = workAll.length > 1, kindTag = {job: "runs once", workspace: "workspace", cron: "scheduled job", shell: "kubectl shell"};
   const rows = workAll.flatMap(d => d.apps.map(a => {
     const pod = podOf(d, a.name, a.space), live = pod && pod.phase === "Running", c = d.self ? "" : d.id;
     const cls = a.state === "failed" ? "bad" : a.waiting || a.paused ? "warn" : a.problem ? "bad" : a.state === "running" || a.state === "finished" ? "" : "warn";
@@ -1068,17 +1068,18 @@ function workTable() {
         (a.password ? `<br>password: <code style="user-select:all">${esc(a.password)}</code>` : "")
       : a.port ? esc(a.name) + ":" + a.port + " (from your other apps)" : "—";
     const at = `data-c="${esc(c)}" data-s="${esc(a.space || "")}" data-title="${esc(a.name)}"`;
+    const plugs = d.plugins || [], tagOf = a => (plugs.find(p => p.id === a.plugin) || {}).tag || kindTag[a.kind];
     // waiting for a GPU here while another cluster has one free: offer to run it there instead
     const free = a.gpu_wait ? workAll.find(w => w !== d && (w.gpu_free || 0) >= a.gpu) : null;
     const hint = !free ? "" : free.gpu >= a.gpu
       ? `<div style="margin-top:6px;color:var(--ink)"><b>A GPU is free on ${esc(free.name)} right now.</b> <button class="btn" data-move="${esc(a.name)}" data-to="${esc(free.self ? "" : free.id)}" data-toname="${esc(free.name)}" data-folder-used="${a.folder ? 1 : ""}" ${at} style="padding:3px 9px;font-size:13px">Run it there instead</button></div>`
       : `<div style="margin-top:6px;color:var(--ink)">A GPU is free on ${esc(free.name)} right now, but you have no GPU allowance there yet. Ask for one below.</div>`;
-    return `<tr><td><b>${esc(a.name)}</b>${kindTag[a.notebook ? "notebook" : a.kind] ? `<br><span class="dim" style="font-size:12px">${a.of ? "run of " + esc(a.of) : kindTag[a.notebook ? "notebook" : a.kind]}</span>` : ""}${a.space ? `<br><span class="dim" style="font-size:12px">in ${esc(a.space)}</span>` : ""}</td>
+    return `<tr><td><b>${esc(a.name)}</b>${tagOf(a) ? `<br><span class="dim" style="font-size:12px">${a.of ? "run of " + esc(a.of) : esc(tagOf(a))}</span>` : ""}${a.space ? `<br><span class="dim" style="font-size:12px">in ${esc(a.space)}</span>` : ""}</td>
       ${multi ? `<td>${esc(d.name)}</td>` : ""}
       <td class="wraps">${esc(a.image)}${a.folder ? "<br>saved folder at /data" : ""}</td>
       <td class="${cls}" style="white-space:normal;min-width:200px">${text}${hint}</td>
       <td class="dim" style="white-space:normal">${reach}</td>
-      <td>${live ? `<button class="btn" data-term="${esc(pod.name)}" ${at}>Terminal</button> ${a.kind !== "shell" ? `<button class="btn" data-code="${esc(pod.name)}" ${at} title="Work in this container from VS Code on your own laptop">VS Code</button> ` : ""}` : ""}${pod ? `<button class="btn" data-logs="${esc(pod.name)}" ${at}>Logs</button> ` : ""}${acts(a, at)}</td></tr>`;
+      <td>${live ? `<button class="btn" data-term="${esc(pod.name)}" ${at}>Terminal</button> ${plugs.filter(p => p.type === "connect" && !(p.skip || []).includes(a.kind)).map(p => `<button class="btn" data-plug="${esc(p.id)}" data-pod="${esc(pod.name)}" ${at} title="${esc(p.about)}">${esc(p.title)}</button> `).join("")}` : ""}${pod ? `<button class="btn" data-logs="${esc(pod.name)}" ${at}>Logs</button> ` : ""}${acts(a, at)}</td></tr>`;
   })).join("");
   const notes = workAll.map(d => (d.folder ? `<p class="note">Your saved folder${multi ? " on " + esc(d.name) : ""} (${esc(d.folder.size.replace("Gi", " GiB"))}) appears at <b>/data</b> in everything started with it attached${multi ? " there" : ""}, and is kept when those stop. <button class="btn" data-folder="${esc(d.self ? "" : d.id)}" style="padding:3px 9px;font-size:13px">Delete folder</button></p>` : "") +
     (!d.self && d.quota ? `<p class="note"><strong>${esc(d.name)}:</strong> you can use up to ${cores(d.quota.cpu_lim)} cores and ${d.quota.mem_lim_gi} GiB there${d.quota.gpu ? ", and " + d.quota.gpu + " GPU" : ""}.${(d.requests || []).some(r => r.status === "pending") ? " A request for more is waiting for an admin." : ""}</p>` : "")).join("");
@@ -1099,6 +1100,7 @@ function drawRunForm() {
   const host = $("#runFormBox");
   if (!host || !workAll.length) return;
   const d = workAll.find(w => w.id === runOn) || workAll[0], multi = workAll.length > 1;
+  const starts = (d.plugins || []).filter(p => p.type === "start");   // what this cluster's plugins add to the list
   host.innerHTML = `<form class="askform" id="runForm">
       ${multi ? `<label class="wide">Run it on<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.id)}" ${w === d ? "selected" : ""}>${esc(w.name)}${w.self ? " (this cluster)" : ""}</option>`).join("")}</select></label>` : ""}
       <label class="wide">What do you want to start?<select name="kind" ${INP}>
@@ -1107,7 +1109,7 @@ function drawRunForm() {
         <option value="job">A job that runs once and stops (tests, training)</option>
         <option value="cron">A job that repeats on a schedule (nightly tests, backups)</option>
         <option value="shell">A kubectl shell (run kubectl commands on your own namespace)</option>
-        ${d.domain ? `<option value="notebook">A Jupyter notebook (JupyterLab in your browser)</option><option value="workspace">A coding workspace (editor and terminal in your browser)</option>` : ""}</select></label>
+        ${d.domain ? `${starts.map(p => `<option value="plugin:${esc(p.id)}">${esc(p.title)}</option>`).join("")}<option value="workspace">A coding workspace (editor and terminal in your browser)</option>` : ""}</select></label>
       <label>Name<input name="name" required pattern="[a-z]([a-z0-9\\-]{0,38}[a-z0-9])?" placeholder="my-app" ${INP}></label>
       <label class="wide" data-for="linux">Which Linux?<select name="linux_image" ${INP}>
           <option value="python:3.12">Python 3.12 on Debian (most Python and ML work)</option>
@@ -1118,36 +1120,38 @@ function drawRunForm() {
           <option value="">Another image…</option></select></label>
       <label class="wide" data-for="linux" id="linuxOther" hidden>Image name<input name="linux_other" placeholder="for example rust:1.80 or node:22" ${INP}></label>
       <label class="wide" data-for="app job cron">Container image<input name="image" placeholder="python:3.12 or ghcr.io/you/project:latest" ${INP}></label>
-      <label data-for="app job cron workspace notebook linux">Cores<input type="number" name="cpu" min="0.05" step="0.05" value="0.25" required></label>
-      <label data-for="app job cron workspace notebook linux">Memory (MiB)<input type="number" name="mem_mi" min="32" step="32" value="256" required></label>
+      <label data-for="app job cron workspace plugin linux">Cores<input type="number" name="cpu" min="0.05" step="0.05" value="0.25" required></label>
+      <label data-for="app job cron workspace plugin linux">Memory (MiB)<input type="number" name="mem_mi" min="32" step="32" value="256" required></label>
       <label data-for="app">Port it listens on<input type="number" name="port" min="1" max="65535" placeholder="optional"></label>
-      ${d.gpu ? `<label data-for="app job cron linux notebook">${d.gpu_unit_mib ? `GPU memory, in ${d.gpu_unit_mib / 1000} GB shares (you may use ${d.gpu}, that is ${d.gpu * d.gpu_unit_mib / 1000} GB)` : "GPUs"}<input type="number" name="gpu" min="0" max="${d.gpu}" step="1" value="0"></label>` : ""}
+      ${d.gpu ? `<label data-for="app job cron linux plugingpu">${d.gpu_unit_mib ? `GPU memory, in ${d.gpu_unit_mib / 1000} GB shares (you may use ${d.gpu}, that is ${d.gpu * d.gpu_unit_mib / 1000} GB)` : "GPUs"}<input type="number" name="gpu" min="0" max="${d.gpu}" step="1" value="0"></label>` : ""}
       <label class="wide" data-for="cron">When to run: minute, hour, day of month, month, weekday (India time)<input name="schedule" value="0 2 * * *" pattern="[0-9*\\/,\\-]+( [0-9*\\/,\\-]+){4}" ${INP}></label>
       <p class="sub wide" data-for="cron" style="margin:0"><code>0 2 * * *</code> every night at 2:00 · <code>*/30 * * * *</code> every 30 minutes · <code>0 9 * * 1</code> Mondays at 9:00. A run that is still going is never started twice.</p>
       <label data-for="job cron">Stop it after (hours)<input type="number" name="hours" min="0.1" max="${d.job_hours[1]}" step="0.1" value="${d.job_hours[0]}"></label>
-      ${d.domain ? `<label class="wide" data-for="app workspace notebook">Web address<span style="display:flex;align-items:center;gap:6px"><input name="url" pattern="[a-z][a-z0-9\\-]{1,38}[a-z0-9]" placeholder="optional — needs a port" ${INP}><span>.${esc(d.domain)}</span></span></label>` : ""}
+      ${d.domain ? `<label class="wide" data-for="app workspace plugin">Web address<span style="display:flex;align-items:center;gap:6px"><input name="url" pattern="[a-z][a-z0-9\\-]{1,38}[a-z0-9]" placeholder="optional — needs a port" ${INP}><span>.${esc(d.domain)}</span></span></label>` : ""}
       <label class="wide" data-for="app job cron">Start command<textarea name="command" rows="1" placeholder="optional — leave empty to use the image's own"></textarea></label>
       <label class="wide" data-for="app job cron">Settings, one NAME=value per line<textarea name="env" rows="2" placeholder="optional"></textarea></label>
       <label class="chk wide" data-for="app job cron"><input type="checkbox" name="folder"> Attach my saved folder at /data (${d.folder_gi} GiB, kept after this stops — put models, datasets and results there)</label>
       <p class="sub wide" data-for="linux" style="margin:0">A container that stays up for you to work in: press <b>Terminal</b> on its row once it is running. Your saved folder is attached at <b>/data</b> (${d.folder_gi} GiB): keep code, virtual environments, datasets and models there, because everything outside /data resets when the container restarts. These are the standard Debian and Ubuntu images, so apt, pip wheels and CUDA tools behave as on a normal Linux machine. For the GPU images, ask for a GPU first if you have none.</p>
       <p class="sub wide" data-for="shell" style="margin:0">Starts a small container with <b>kubectl</b> and <b>helm</b>, already signed in as you. When it is running, press <b>Terminal</b> on its row and type commands such as <code>kubectl get pods</code>. It can see and change only your own namespace, and closes itself after 2 hours.</p>
       <p class="sub wide" data-for="job cron" style="margin:0">A job frees its compute the moment its command ends. Its output stays in Logs for 7 days.</p>
-      <p class="sub wide" data-for="notebook" style="margin:0">Opens JupyterLab at your web address, protected by a password shown here. Your notebooks and files live in your saved folder, so they are still there after a Stop and Start. Ask for a GPU share below to get the image with PyTorch and CUDA.</p>
+      <p class="sub wide" data-for="plugin" id="plugHelp" style="margin:0"></p>
       <p class="sub wide" data-for="workspace" style="margin:0">Opens VS Code at your web address, protected by a password shown here. Your files live in your saved folder at /data.</p>
       <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Start</button><span class="err" id="runErr"></span></div>
     </form>`;
   const form = $("#runForm");
   const kindChanged = () => {
-    const k = form.kind.value;
-    form.querySelectorAll("[data-for]").forEach(el => { el.hidden = !el.dataset.for.split(" ").includes(k); });
-    const ws = k === "workspace" || k === "notebook";
+    const k = form.kind.value, plug = starts.find(p => "plugin:" + p.id === k);
+    const shown = plug ? ["plugin", plug.gpu ? "plugingpu" : ""] : [k];
+    form.querySelectorAll("[data-for]").forEach(el => { el.hidden = !el.dataset.for.split(" ").some(x => shown.includes(x)); });
+    if (plug) $("#plugHelp").textContent = plug.help;
+    const ws = k === "workspace" || !!plug;
     if (k === "shell" && !form.name.value) form.name.value = "kubectl";
     if (k === "linux" && !form.name.value) form.name.value = "workspace";
     if (k === "linux" && +form.cpu.value < 1) { form.cpu.value = 1; form.mem_mi.value = 2048; }
-    form.image.required = !["workspace", "notebook", "shell", "linux"].includes(k);
+    form.image.required = !plug && !["workspace", "shell", "linux"].includes(k);
     $("#linuxOther").hidden = k !== "linux" || form.linux_image.value !== "";
-    if (form.url) { form.url.required = ws; form.url.placeholder = k === "notebook" ? "yourname-lab" : ws ? "yourname-code" : "optional — needs a port"; }
-    if (k === "notebook" && !form.name.value) form.name.value = "notebook";
+    if (form.url) { form.url.required = ws; form.url.placeholder = plug && plug.placeholder ? plug.placeholder : ws ? "yourname-code" : "optional — needs a port"; }
+    if (plug && plug.name && !form.name.value) form.name.value = plug.name;
     if (ws && +form.cpu.value < 1) { form.cpu.value = 1; form.mem_mi.value = 2048; }
   };
   form.kind.onchange = kindChanged; form.linux_image.onchange = kindChanged; kindChanged();
@@ -1164,7 +1168,7 @@ function drawRunForm() {
     for (const line of String(f.get("env")).split("\n")) { const i = line.indexOf("="); if (i > 0) env[line.slice(0, i).trim()] = line.slice(i + 1); }
     $("#runErr").textContent = d.self ? "" : "Asking " + d.name + "…";
     const r = await post("/api/me/deploy", {cluster: d.self ? "" : d.id, kind: k, name: f.get("name"), image: f.get("image"), cpu: +f.get("cpu"), mem_mi: +f.get("mem_mi"),
-      port: k === "app" ? +f.get("port") || 0 : 0, hours: +f.get("hours") || 0, gpu: k === "workspace" ? 0 : +f.get("gpu") || 0, url: ["app", "workspace", "notebook"].includes(k) ? f.get("url") || "" : "", schedule: f.get("schedule") || "",
+      port: k === "app" ? +f.get("port") || 0 : 0, hours: +f.get("hours") || 0, gpu: k === "workspace" ? 0 : +f.get("gpu") || 0, url: k === "app" || k === "workspace" || k.startsWith("plugin:") ? f.get("url") || "" : "", schedule: f.get("schedule") || "",
       command: f.get("command"), env, folder: f.has("folder")});
     if (!r.ok) { $("#runErr").textContent = (await r.json().catch(() => ({}))).error || "Could not start it."; return; }
     renderWork();
@@ -1213,12 +1217,11 @@ function streamDialog(title, html) {
   $("#dBody").innerHTML = html;
   if (!$("#detail").open) $("#detail").showModal();
 }
-async function openTerminal(pod, name, cluster, space, code) {
-  streamDialog(name + (code ? " — connect VS Code" : " — terminal"), `<div id="termBox" style="height:60vh;background:#101514;border-radius:10px;padding:8px;overflow:hidden"></div>
-    <p class="note">${code ? `This links the container to VS Code on your laptop. The first time, it shows a code: open <a href="https://github.com/login/device" target="_blank" rel="noopener" style="color:var(--ink)">github.com/login/device</a>, enter it and approve. Then in VS Code install the <b>Remote - Tunnels</b> extension, press F1, choose <b>Connect to Tunnel</b> and pick this container. After a restart, press <b>VS Code</b> here once more.`
-      : `A shell inside your running container. Only files under <b>/data</b> (if you attached your saved folder) are kept when it restarts.`}</p>`);
+async function openTerminal(pod, name, cluster, space, plug) {
+  streamDialog(name + (plug ? " — " + plug.title : " — terminal"), `<div id="termBox" style="height:60vh;background:#101514;border-radius:10px;padding:8px;overflow:hidden"></div>
+    <p class="note">${plug ? esc(plug.note) : `A shell inside your running container. Only files under <b>/data</b> (if you attached your saved folder) are kept when it restarts.`}</p>`);
   let url;
-  try { await needXterm(); url = await streamURL(code ? "code" : "term", pod, cluster, space); } catch (e) { if ($("#termBox")) $("#termBox").textContent = "The terminal could not be opened. Reload the page and try again."; return; }
+  try { await needXterm(); url = await streamURL(plug ? "plug" : "term", pod, cluster, space) + (plug ? "&plugin=" + encodeURIComponent(plug.id) : ""); } catch (e) { if ($("#termBox")) $("#termBox").textContent = "The terminal could not be opened. Reload the page and try again."; return; }
   const box = $("#termBox");
   if (!box || stream) return;
   const term = new Terminal({cursorBlink: true, fontSize: 13, fontFamily: "ui-monospace,Menlo,Consolas,monospace", theme: {background: "#101514"}, scrollback: 5000});
@@ -1297,7 +1300,7 @@ document.addEventListener("click", async e => {
         <p class="note">What the cluster did with it, newest first: scheduling, image download, starts, stops and failures. Kept for about an hour.</p>`;
     return;
   }
-  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), vc = e.target.closest("[data-code]"), fd = e.target.closest("[data-folder]");
+  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), vc = e.target.closest("[data-plug]"), fd = e.target.closest("[data-folder]");
   if (a) {
     const [name, action] = a.dataset.app.split("|");
     if (action === "delete" && !confirm(`Remove ${name}? It stops and is deleted. Your saved folder is kept.`)) return;
@@ -1313,7 +1316,11 @@ document.addEventListener("click", async e => {
     return refreshWork();
   }
   if (t) return openTerminal(t.dataset.term, t.dataset.title, t.dataset.c, t.dataset.s);
-  if (vc) return openTerminal(vc.dataset.code, vc.dataset.title, vc.dataset.c, vc.dataset.s, true);
+  if (vc) {
+    const where = workAll.find(w => (w.self ? "" : w.id) === (vc.dataset.c || "")) || workAll[0] || {};
+    const plug = (where.plugins || []).find(p => p.id === vc.dataset.plug);
+    return plug && openTerminal(vc.dataset.pod, vc.dataset.title, vc.dataset.c, vc.dataset.s, plug);
+  }
   if (l) return openLogs(l.dataset.logs, l.dataset.title, l.dataset.c, l.dataset.s);
 });
 

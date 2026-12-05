@@ -11,7 +11,8 @@ if [ -z "${DRY:-}" ] && grep -q "CHANGE-ME" deploy/k8s.yaml; then
 fi
 ssh "$REMOTE" "kubectl apply $DRY_FLAG -f -" < deploy/k8s.yaml
 # The code is too large for a plain apply (which copies it into an annotation), so it is applied server-side.
-kubectl create configmap cluster-watch-code -n cluster-watch \
+python3 tools/bundle_plugins.py > /tmp/cluster-watch-plugins.json
+kubectl create configmap cluster-watch-code -n cluster-watch --from-file=plugins.json=/tmp/cluster-watch-plugins.json \
   --from-file=server.py --from-file=index.html=static/index.html --from-file=xterm.js=static/xterm.js \
   --from-file=xterm.css=static/xterm.css --from-file=addon-fit.js=static/addon-fit.js --dry-run=client -o yaml \
   | ssh "$REMOTE" "kubectl apply --server-side --force-conflicts $DRY_FLAG -f -"

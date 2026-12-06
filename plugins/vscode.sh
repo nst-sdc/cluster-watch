@@ -1,7 +1,8 @@
 # Runs inside the student's own container when they press "VS Code". $NAME is the work's name (at most 20 characters).
 D=/data/.vscode-tunnel; { [ -d /data ] && [ -w /data ]; } || D=/tmp/.vscode-tunnel
 mkdir -p "$D" && cd "$D" || { echo "There is no folder here to keep the connector in."; exit 1; }
-C="./code --cli-data-dir $D/cli"
+C="$D/code --cli-data-dir $D/cli"
+W=/; [ -d /data ] && W=/data   # the folder VS Code opens in
 if [ ! -x ./code ]; then
   echo "Fetching the VS Code connector (about 10 MB, only the first time)..."
   case "$(uname -m)" in aarch64|arm64) A=arm64;; *) A=x64;; esac
@@ -13,7 +14,7 @@ if [ ! -x ./code ]; then
   else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
     && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
 fi
-if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null && ! grep -q "To grant access\|error" tunnel.log 2>/dev/null; then
+if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null && grep -q "vscode.dev/tunnel" tunnel.log 2>/dev/null && ! grep -q "To grant access" tunnel.log; then
   echo "This container is already connected as \"$NAME\"."
 else
   # not running, or running but stuck (sign-in lost, or the service refused it): start over
@@ -22,11 +23,11 @@ else
     echo "One-time sign-in: open the link below, enter the code, and approve with your GitHub account."
     $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
   fi
-  nohup $C tunnel --accept-server-license-terms --name "$NAME" >tunnel.log 2>&1 &
-  echo $! >pid
-  sleep 6
+  : >tunnel.log
+  (cd "$W" && nohup $C tunnel --accept-server-license-terms --name "$NAME" >"$D/tunnel.log" 2>&1 & echo $! >"$D/pid")
+  i=0; while [ $i -lt 15 ] && ! grep -q "vscode.dev/tunnel\|To grant access" tunnel.log; do sleep 2; i=$((i+1)); done
 fi
-if grep -q "To grant access\|error" tunnel.log 2>/dev/null; then
+if ! grep -q "vscode.dev/tunnel" tunnel.log || grep -q "To grant access" tunnel.log; then
   echo
   echo "It did not connect. The message from GitHub or Microsoft is below. If it says \"rate limit\" or"
   echo "\"Too Many Requests\", wait an hour and press the button again; nothing is wrong with your container."

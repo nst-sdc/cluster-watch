@@ -1,7 +1,9 @@
 # Runs inside the student's own container when they press "VS Code". $NAME is the work's name (at most 20 characters).
 D=/data/.vscode-tunnel; { [ -d /data ] && [ -w /data ]; } || D=/tmp/.vscode-tunnel
 mkdir -p "$D" && cd "$D" || { echo "There is no folder here to keep the connector in."; exit 1; }
-C="$D/code --cli-data-dir $D/cli"
+# Each piece of work keeps its own state: several containers can share the one saved folder.
+S="$D/$NAME"; mkdir -p "$S"
+C="$D/code --cli-data-dir $S/cli"
 W=/; [ -d /data ] && W=/data   # the folder VS Code opens in
 if [ ! -x ./code ]; then
   echo "Fetching the VS Code connector (about 10 MB, only the first time)..."
@@ -14,7 +16,8 @@ if [ ! -x ./code ]; then
   else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
     && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
 fi
-if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null && grep -q "vscode.dev/tunnel" tunnel.log 2>/dev/null && ! grep -q "To grant access" tunnel.log; then
+cd "$S"
+if [ -f pid ] && grep -q tunnel "/proc/$(cat pid)/cmdline" 2>/dev/null && grep -q "vscode.dev/tunnel" tunnel.log 2>/dev/null && ! grep -q "To grant access" tunnel.log; then
   echo "This container is already connected as \"$NAME\"."
 else
   # not running, or running but stuck (sign-in lost, or the service refused it): start over
@@ -24,7 +27,7 @@ else
     $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
   fi
   : >tunnel.log
-  (cd "$W" && nohup $C tunnel --accept-server-license-terms --name "$NAME" >"$D/tunnel.log" 2>&1 & echo $! >"$D/pid")
+  (cd "$W" && nohup $C tunnel --accept-server-license-terms --name "$NAME" >"$S/tunnel.log" 2>&1 & echo $! >"$S/pid")
   i=0; while [ $i -lt 15 ] && ! grep -q "vscode.dev/tunnel\|To grant access" tunnel.log; do sleep 2; i=$((i+1)); done
 fi
 if ! grep -q "vscode.dev/tunnel" tunnel.log || grep -q "To grant access" tunnel.log; then

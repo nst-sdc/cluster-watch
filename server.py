@@ -2451,6 +2451,7 @@ class Workspace:
         pod = {"containers": [ctr]}
         if home:
             pod["serviceAccountName"] = "u-" + ns[2:]   # kubectl inside it is them: it sees and changes only their namespace
+            pod["hostname"] = HOME_NAME                   # the same machine name after every restart
         if shell:
             labels[self.KIND_LABEL] = "shell"
             pod["serviceAccountName"] = "u-" + ns[2:]   # their own limited account: kubectl sees and changes only their namespace

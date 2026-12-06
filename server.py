@@ -2301,7 +2301,7 @@ class Workspace:
         out = {"cluster_id": CLUSTER_ID, "cluster_name": CLUSTER_NAME, "provision": PROVISION, "folder_gi": FOLDER_GI,
                "domain": APP_DOMAIN, "job_hours": JOB_HOURS, "gpu": 0, "gpu_free": COLLECTOR.gpu_free, "account": None,
                "gpu_unit_mib": GPU_MEM_MIB, "gpu_per_card": GPU_PER_CARD,
-               "namespace": "", "apps": [], "pods": [], "folder": None, "plugins": PLUGINS_PUBLIC}
+               "namespace": "", "apps": [], "pods": [], "folder": None, "plugins": PLUGINS_PUBLIC, "home": HOME_NAME}
         if PROV.mine(email).get("account"):
             PROV.adopt(email)
         mine = PROV.mine(email)
@@ -2325,6 +2325,10 @@ class Workspace:
         return not any((r.get("host") or "").lower() == host for i in items for r in i["spec"].get("rules") or [])
 
     def deploy(self, email, body):
+        home = body.get("kind") == "home"   # their home base: always the same small container, whatever else was sent
+        if home:
+            body = {"kind": "app", "name": HOME_NAME, "image": HOME_IMAGE, "command": HOME_CMD, "folder": True,
+                    "cpu": 0.5, "mem_mi": 1024, "env": {"PATH": HOME_PATH}}
         tpl = None   # a start plugin: a workspace that opens that plugin's web page instead of VS Code
         if str(body.get("kind", "")).startswith("plugin:"):
             tpl = PLUGINS.get(str(body["kind"])[7:])
@@ -2445,6 +2449,8 @@ class Workspace:
             ctr["ports"] = [{"containerPort": port}]
         labels = {"app": name}
         pod = {"containers": [ctr]}
+        if home:
+            pod["serviceAccountName"] = "u-" + ns[2:]   # kubectl inside it is them: it sees and changes only their namespace
         if shell:
             labels[self.KIND_LABEL] = "shell"
             pod["serviceAccountName"] = "u-" + ns[2:]   # their own limited account: kubectl sees and changes only their namespace
@@ -3507,6 +3513,15 @@ SHELL = "command -v bash >/dev/null 2>&1 && exec bash; exec sh"
 #   start   - a choice in the start form: an image that serves a web page, opened at the person's web address
 # Either way the work is the person's own container in their own namespace, so it is counted and limited as usual.
 PLUGIN_LABEL = "cluster-watch/plugin"
+# A person's home base: one small container of their own that a connect plugin marked "home" opens for them, so they
+# never have to start a container first. It has their saved folder and kubectl signed in as them (their namespace
+# only), so from VS Code they can start and look at the rest of their work. It counts against their allowance.
+HOME_NAME = "home-base"
+HOME_IMAGE = os.environ.get("HOME_IMAGE", "buildpack-deps:bookworm-curl")
+HOME_PATH = "/data/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+HOME_CMD = ("mkdir -p /data/bin; A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); "
+            "[ -x /data/bin/kubectl ] || { curl -fsSL -o /data/bin/kubectl.new https://dl.k8s.io/release/v1.31.2/bin/linux/$A/kubectl "
+            "&& chmod +x /data/bin/kubectl.new && mv /data/bin/kubectl.new /data/bin/kubectl; }; exec sleep infinity")
 _ENVNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}")
 _PIMAGE = re.compile(r"[a-z0-9]([a-z0-9._/:@-]{0,250}[a-z0-9])?")
 
@@ -3544,7 +3559,7 @@ def clean_plugin(pid, p):
         skip = p.get("skip") or []
         if not isinstance(skip, list) or not all(isinstance(k, str) for k in skip):
             raise ValueError("skip: must be a list of kinds")
-        out.update(run=run, note=text("note", 700), skip=skip[:10])
+        out.update(run=run, note=text("note", 700), skip=skip[:10], home=p.get("home") is True, home_title=text("home_title", 60))
     elif out["type"] == "start":
         image, gpu_image, cmd, env = text("image", 255, True), text("gpu_image", 255), p.get("command") or [], p.get("env") or {}
         if not _PIMAGE.fullmatch(image) or (gpu_image and not _PIMAGE.fullmatch(gpu_image)):

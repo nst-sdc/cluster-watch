@@ -1179,11 +1179,57 @@ async function renderWork() {
   if (!box) return;
   if (!await fetchWork() || !$("#workBox")) return;
   box.innerHTML = `<details open style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px"><summary>Your work</summary>
+    <div id="homeBar" style="margin:10px 0 4px"></div>
     <div id="workList">${workTable()}</div><div id="runFormBox"></div></details>`;
   drawRunForm();
+  drawHomeBar();
   // asking for more: say which cluster, when there is a choice
   const slot = $("#askCluster");
   if (slot) slot.innerHTML = workAll.length > 1 ? `<label class="wide">On which cluster?<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.self ? "" : w.id)}">${esc(w.name)}</option>`).join("")}</select></label>` : "";
+}
+
+/* Ways in that belong to the person, not to one container: the button starts their home base if it is not running
+   (a small container of their own with their saved folder), then opens the plugin on it. */
+function drawHomeBar() {
+  const bar = $("#homeBar");
+  if (!bar) return;
+  const btns = workAll.flatMap(d => (d.plugins || []).filter(p => p.type === "connect" && p.home).map(p =>
+    `<button class="btn primary" data-home="${esc(p.id)}" data-c="${esc(d.self ? "" : d.id)}">${esc(p.home_title || p.title)}${workAll.length > 1 ? " · " + esc(d.name) : ""}</button> `));
+  bar.innerHTML = btns.length ? btns.join("") + `<span class="dim" id="homeMsg" style="font-size:13px;margin-left:6px"></span>
+    <p class="note" style="margin:6px 0 0">Nothing to set up first: this starts a small container of your own (half a core, 1 GiB, your saved folder at /data) and links it to your laptop. From its terminal, <code>kubectl</code> works on your own work here.</p>` : "";
+}
+let homeBusy = false;
+async function connectHome(plugId, c) {
+  if (homeBusy) return;
+  homeBusy = true;
+  const say = t => { if ($("#homeMsg")) $("#homeMsg").textContent = t; };
+  const here = () => workAll.find(w => (w.self ? "" : w.id) === c);
+  try {
+    let d = here();
+    const plug = d && (d.plugins || []).find(p => p.id === plugId), name = d && d.home;
+    if (!plug || !name) return;
+    const app = d.apps.find(a => a.name === name && !a.space);
+    if (!app) {
+      say("Starting your container…");
+      const r = await post("/api/me/deploy", {cluster: c, kind: "home"});
+      if (!r.ok) return say((await r.json().catch(() => ({}))).error || "Could not start it.");
+    } else if (app.state === "stopped") {
+      say("Starting your container…");
+      const r = await post("/api/me/app", {name, action: "restart", cluster: c, space: ""});
+      if (!r.ok) return say((await r.json().catch(() => ({}))).error || "Could not start it.");
+    }
+    for (let i = 0; i < 60; i++) {   // up to three minutes: the first start downloads the image
+      if (i) await new Promise(ok => setTimeout(ok, 3000));
+      if (!await fetchWork()) continue;
+      d = here();
+      if (!d) break;
+      const a = d.apps.find(x => x.name === name && !x.space), pod = podOf(d, name, "");
+      if ($("#workList")) setHTML($("#workList"), workTable());
+      if (pod && pod.phase === "Running") { say(""); return openTerminal(pod.name, name, c, "", plug); }
+      if (a && a.problem) say(a.problem); else say("Starting your container…");
+    }
+    say("It is taking longer than usual. Look at its row below, then press the button again.");
+  } finally { homeBusy = false; }
 }
 
 /* terminal and live logs, shown in the detail dialog */
@@ -1300,7 +1346,7 @@ document.addEventListener("click", async e => {
         <p class="note">What the cluster did with it, newest first: scheduling, image download, starts, stops and failures. Kept for about an hour.</p>`;
     return;
   }
-  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), vc = e.target.closest("[data-plug]"), fd = e.target.closest("[data-folder]");
+  const a = e.target.closest("[data-app]"), l = e.target.closest("[data-logs]"), t = e.target.closest("[data-term]"), vc = e.target.closest("[data-plug]"), hm = e.target.closest("[data-home]"), fd = e.target.closest("[data-folder]");
   if (a) {
     const [name, action] = a.dataset.app.split("|");
     if (action === "delete" && !confirm(`Remove ${name}? It stops and is deleted. Your saved folder is kept.`)) return;
@@ -1316,6 +1362,7 @@ document.addEventListener("click", async e => {
     return refreshWork();
   }
   if (t) return openTerminal(t.dataset.term, t.dataset.title, t.dataset.c, t.dataset.s);
+  if (hm) return connectHome(hm.dataset.home, hm.dataset.c || "");
   if (vc) {
     const where = workAll.find(w => (w.self ? "" : w.id) === (vc.dataset.c || "")) || workAll[0] || {};
     const plug = (where.plugins || []).find(p => p.id === vc.dataset.plug);

@@ -6,5 +6,7 @@
   "script": "vscode.sh",
   "skip": [
     "shell"
-  ]
+  ],
+  "home": true,
+  "home_title": "Open VS Code on my laptop"
 }

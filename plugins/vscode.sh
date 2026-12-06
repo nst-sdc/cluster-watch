@@ -13,16 +13,25 @@ if [ ! -x ./code ]; then
   else echo "This image has no curl, wget or python3 to fetch it with."; false; fi \
     && tar -xzf code.tgz && rm -f code.tgz && [ -x ./code ] || { rm -f code.tgz; echo "The connector could not be fetched. Check that this container has internet, then try again."; exit 1; }
 fi
-if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null; then
+if [ -f pid ] && kill -0 "$(cat pid)" 2>/dev/null && ! grep -q "To grant access\|error" tunnel.log 2>/dev/null; then
   echo "This container is already connected as \"$NAME\"."
 else
+  # not running, or running but stuck (sign-in lost, or the service refused it): start over
+  [ -f pid ] && kill "$(cat pid)" 2>/dev/null; rm -f pid
   if ! $C tunnel user show >/dev/null 2>&1; then
     echo "One-time sign-in: open the link below, enter the code, and approve with your GitHub account."
     $C tunnel user login --provider github || { echo "Sign-in did not finish. Close this and press VS Code again."; exit 1; }
   fi
   nohup $C tunnel --accept-server-license-terms --name "$NAME" >tunnel.log 2>&1 &
   echo $! >pid
-  sleep 4
+  sleep 6
+fi
+if grep -q "To grant access\|error" tunnel.log 2>/dev/null; then
+  echo
+  echo "It did not connect. The message from GitHub or Microsoft is below. If it says \"rate limit\" or"
+  echo "\"Too Many Requests\", wait an hour and press the button again; nothing is wrong with your container."
+  echo
+  exec tail -n 15 tunnel.log
 fi
 echo
 echo "Ready. In VS Code on your laptop: install the \"Remote - Tunnels\" extension, press F1,"

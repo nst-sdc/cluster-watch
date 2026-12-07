@@ -4193,10 +4193,18 @@ class Handler(BaseHTTPRequestHandler):
                 snap = pc["snapshot"]
                 if admin:  # admins see the peer in full
                     return dict(snap)
-                # members see only cluster totals + nodes of a peer, never its bucket names
+                # members see only cluster totals + nodes of a peer, never other people's bucket names...
                 keep = {k: snap[k] for k in ("ready", "ts", "cluster_name", "cluster_id", "cluster", "nodes",
                                              "window", "poll", "busy_hours") if k in snap}
-                return dict(keep, buckets=[], rest={"cpu": 0.0, "mem": 0, "platform_cpu": 0.0, "platform_mem": 0})
+                # ...except their own: a person has the same name on every cluster, so their namespace's bucket there is theirs
+                own = [b for b in snap.get("buckets", []) if name and b.get("kind") == "user" and b.get("id") == name]
+                rest = {"cpu": 0.0, "mem": 0, "platform_cpu": 0.0, "platform_mem": 0}
+                for b in snap.get("buckets", []):
+                    if b not in own:
+                        pre = "platform_" if b.get("kind") == "platform" else ""
+                        rest[pre + "cpu"] += b.get("cpu") or 0.0
+                        rest[pre + "mem"] += b.get("mem") or 0
+                return dict(keep, buckets=own, rest=rest, emails={b["id"]: [email] for b in own})
 
             def own_view():
                 with COLLECTOR.lock:

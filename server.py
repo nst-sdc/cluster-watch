@@ -2206,7 +2206,7 @@ class Workspace:
                         "hours": cj["spec"]["jobTemplate"]["spec"].get("activeDeadlineSeconds", 0) / 3600})
         out.sort(key=lambda a: -a["created"])
         # newest first, so the pod the page picks for an app is its current one
-        pods = [{"name": p["metadata"]["name"], "phase": self._pod_state(p),
+        pods = [{"name": p["metadata"]["name"], "phase": self._pod_state(p), "ending": bool(p["metadata"].get("deletionTimestamp")),
                  "app": (p["metadata"].get("labels") or {}).get("app", "")}
                 for p in sorted(raw_pods, key=lambda p: p["metadata"].get("creationTimestamp", ""), reverse=True)]
         folder = None
@@ -3773,6 +3773,8 @@ if ! find_sshd; then
   done
   find_sshd || { echo "SSH could not be installed in this container (no internet from it, or an unusual image)."; exit 1; }
 fi
+# The program can be on disk a few seconds before its package has finished installing: wait for the account it runs under.
+i=0; while ! grep -q "^sshd:" /etc/passwd && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); done
 H=/root; D=/tmp/.cw-ssh
 if [ -d /data ] && [ -w /data ]; then H=/data; D=/data/.cw-ssh; fi
 mkdir -p "$D" /run/sshd /var/empty 2>/dev/null; chmod 700 "$D"
@@ -3801,7 +3803,8 @@ if ! { [ -f "$C.pid" ] && kill -0 "$(cat "$C.pid")" 2>/dev/null; }; then
   "$S" -f "$C.conf" -E "$C.log" </dev/null >/dev/null 2>&1
 fi
 if command -v bash >/dev/null 2>&1; then
-  exec bash -c 'i=0; until exec 4<>/dev/tcp/127.0.0.1/'$P'; do i=$((i+1)); [ $i -gt 25 ] && { echo "The SSH server in this container did not start." >&2; exit 1; }; sleep 0.2; done 2>/dev/null
+  exec bash -c 'i=0; until exec 4<>/dev/tcp/127.0.0.1/'$P'; do i=$((i+1)); [ $i -gt 25 ] && break; sleep 0.2; done 2>/dev/null
+[ $i -gt 25 ] && { echo "The SSH server in this container did not start. Try once more; if it keeps happening, tell an admin." >&2; exit 1; }
 cat <&0 >&4 2>/dev/null & W=$!
 cat <&4 >&3 2>/dev/null & R=$!
 wait -n; kill $W $R 2>/dev/null; wait; exit 0'
@@ -4507,7 +4510,7 @@ class Handler(BaseHTTPRequestHandler):
                 say("The cluster could not be reached just now. Try again in a moment.")
                 return None
             app = next((a for a in got["apps"] if a["name"] == name), None)
-            pod = next((p for p in got["pods"] if p["app"] == name and p["phase"] == "Running"), None)
+            pod = next((p for p in got["pods"] if p["app"] == name and p["phase"] == "Running" and not p.get("ending")), None)
             if pod:
                 return pod["name"]
             if i == 0:

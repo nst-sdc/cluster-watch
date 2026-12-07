@@ -188,6 +188,14 @@ input[type=password]{width:100%;padding:9px 11px;border-radius:8px;border:1px so
 @media (max-width:520px){.grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.bucket{padding:11px}.bucket .cpu{font-size:20px}}
 .pagefoot{margin:28px 0 12px;padding-top:14px;border-top:1px solid var(--line);font-size:13px;color:var(--muted);text-align:center}
 .pagefoot a{color:var(--ink)}
+.qty{display:inline-flex;align-items:center;border:1.5px solid var(--ok);border-radius:9px;overflow:hidden;vertical-align:middle;background:var(--surface)}
+.qty button{border:0;background:var(--ok);color:#fff;width:34px;height:34px;font-size:20px;line-height:1;cursor:pointer}
+.qty button:disabled{opacity:.35;cursor:default}
+.qty b{min-width:74px;text-align:center;font-size:15px;padding:0 8px;font-variant-numeric:tabular-nums}
+.allow{display:flex;flex-wrap:wrap;gap:10px 22px;align-items:center;margin:4px 0 10px;padding:12px 14px;border:1px solid var(--line);border-radius:10px}
+.allow label{font-size:13px;color:var(--muted);display:flex;flex-direction:column;gap:5px}
+.sshbox{margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px}
+.sshbox code.cmd{display:block;margin:6px 0;padding:8px 10px;border-radius:7px;background:var(--bg);border:1px solid var(--line);font-size:12.5px;white-space:pre-wrap;word-break:break-all;user-select:all}
 </style>
 </head>
 <body>
@@ -1195,9 +1203,28 @@ function drawHomeBar() {
   if (!bar) return;
   const btns = workAll.flatMap(d => (d.plugins || []).filter(p => p.type === "connect" && p.home).map(p =>
     `<button class="btn primary" data-home="${esc(p.id)}" data-c="${esc(d.self ? "" : d.id)}">${esc(p.home_title || p.title)}${workAll.length > 1 ? " · " + esc(d.name) : ""}</button> `));
-  bar.innerHTML = btns.length ? btns.join("") + `<span class="dim" id="homeMsg" style="font-size:13px;margin-left:6px"></span>
-    <p class="note" style="margin:6px 0 0">Nothing to set up first: this starts a small container of your own (half a core, 1 GiB, your saved folder at /data) and links it to your laptop. From its terminal, <code>kubectl</code> works on your own work here.</p>` : "";
+  // SSH: one line per cluster, with the one-time set-up command for a laptop folded underneath
+  const sshHtml = workAll.filter(d => d.ssh).map(d => {
+    const h = d.ssh, key = d.self ? "" : d.id;
+    if (!h.on) return `<div class="sshbox"><b>SSH${workAll.length > 1 ? " · " + esc(d.name) : ""}</b> <span class="warn">An admin has switched SSH off for your account.</span></div>`;
+    const win = (h.setup || "").replace("curl -fsSL", "curl.exe -fsSL").replace("| python3 -", "| python -");
+    return `<div class="sshbox"><b>SSH${workAll.length > 1 ? " · " + esc(d.name) : ""}</b> &nbsp;<code>ssh ${esc(h.alias)}</code>
+      <button class="btn" data-copy="ssh ${esc(h.alias)}" style="padding:2px 9px;font-size:12.5px">Copy</button>
+      <span class="dim" style="font-size:13px;margin-left:6px">${h.laptops ? h.laptops + " laptop" + (h.laptops === 1 ? "" : "s") + " set up" + (h.used ? " · last used " + esc(stamp(h.used, true)) : "") : "not set up on a laptop yet"}</span>
+      <details data-sshd="${esc(key)}" ${sshOpen[key] ? "open" : ""} style="margin-top:6px"><summary style="cursor:pointer;font-size:13.5px">${h.laptops ? "Set up another laptop" : "Set up this laptop (once)"}</summary>
+        ${h.setup ? `<p style="margin:8px 0 0">Mac or Linux: paste this into a terminal on your laptop.</p>
+        <code class="cmd">${esc(h.setup)}</code><button class="btn" data-copy="${esc(h.setup)}" style="padding:2px 9px;font-size:12.5px">Copy</button>
+        <p style="margin:10px 0 0">Windows: paste this into PowerShell.</p>
+        <code class="cmd">${esc(win)}</code><button class="btn" data-copy="${esc(win)}" style="padding:2px 9px;font-size:12.5px">Copy</button>
+        <p class="note" style="margin:10px 0 0">It needs Python 3 and nothing else. After that, <code>ssh ${esc(h.alias)}</code> opens your own container (it starts by itself if it is off), signed in as <b>${esc(h.user)}</b> with your saved folder as the home directory. <code>ssh NAME.${esc(h.alias)}</code> opens another running piece of your work by its name. <code>scp</code> and VS Code's Remote-SSH use the same names. The command above holds your access key: do not share it.
+        <a href="#" data-sshreset="${esc(key)}" style="color:var(--ink)">Make a new key</a> if it leaks; laptops set up before then need the new command.</p>`
+        : `<p class="note" style="margin:8px 0 0">The set-up command is not available on this cluster yet. Tell an admin.</p>`}
+      </details></div>`; }).join("");
+  bar.innerHTML = (btns.length ? btns.join("") + `<span class="dim" id="homeMsg" style="font-size:13px;margin-left:6px"></span>
+    <p class="note" style="margin:6px 0 0">Nothing to set up first: this starts a small container of your own (half a core, 1 GiB, your saved folder at /data) and links it to your laptop. From its terminal, <code>kubectl</code> works on your own work here.</p>` : "") + sshHtml;
+  bar.querySelectorAll("[data-sshd]").forEach(el => el.addEventListener("toggle", () => { sshOpen[el.dataset.sshd] = el.open; }));
 }
+const sshOpen = {};
 let homeBusy = false;
 async function connectHome(plugId, c) {
   if (homeBusy) return;
@@ -1363,6 +1390,17 @@ document.addEventListener("click", async e => {
   }
   if (t) return openTerminal(t.dataset.term, t.dataset.title, t.dataset.c, t.dataset.s);
   if (hm) return connectHome(hm.dataset.home, hm.dataset.c || "");
+  const cp = e.target.closest("[data-copy]"), sr = e.target.closest("[data-sshreset]");
+  if (cp) {
+    try { await navigator.clipboard.writeText(cp.dataset.copy); cp.textContent = "Copied"; } catch (err) { cp.textContent = "Select and copy it by hand"; }
+    return setTimeout(() => { cp.textContent = "Copy"; }, 1500);
+  }
+  if (sr) {
+    e.preventDefault();
+    if (!confirm("Make a new access key? Every laptop you set up before stops working until you run the new set-up command on it.")) return;
+    await post("/api/me/ssh", {cluster: sr.dataset.sshreset, action: "reset"});
+    return refreshWork();
+  }
   if (vc) {
     const where = workAll.find(w => (w.self ? "" : w.id) === (vc.dataset.c || "")) || workAll[0] || {};
     const plug = (where.plugins || []).find(p => p.id === vc.dataset.plug);
@@ -1425,6 +1463,7 @@ async function renderPeople(force) {
     renderPeople(true);
   };
 }
+let allowTimer = 0;
 document.addEventListener("click", async e => {
   const aw = e.target.closest("[data-adminwork]"), aa = e.target.closest("[data-adminact]");
   if (aw || aa) {
@@ -1448,17 +1487,53 @@ document.addEventListener("click", async e => {
            <td style="white-space:normal">${b.manages.length === b.namespaces.length ? "Yes" : d.not_signed_up ? `<span class="dim">As soon as they sign up</span>` : b.manages.length ? "Partly: " + b.manages.map(esc).join(", ") : `<span class="warn">Sees it only</span>`}</td></tr>`).join("")}</tbody></table></div>`
       : `<p class="sub">No project is tied to this person yet. Use the Link box above the people list: e-mail address plus project.</p>`)
       + `<h3 style="margin:14px 0 6px;font-size:15px">What they have started</h3>`;
-    $("#awBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : projects + (d.not_signed_up
+    const q = d.quota, allowHtml = !r.ok || !q || d.not_signed_up ? "" : `<h3 style="margin:14px 0 6px;font-size:15px">Allowance</h3>
+      <div class="allow" id="allowBox" data-who="${esc(who)}" data-cpu="${q.cpu_lim}" data-mem="${q.mem_lim_gi}">
+        <label>Cores<span class="qty"><button data-allow="cpu|-1" aria-label="One core fewer">−</button><b id="alCpu">${+q.cpu_lim} cores</b><button data-allow="cpu|1" aria-label="One core more">+</button></span></label>
+        <label>Memory<span class="qty"><button data-allow="mem|-2" aria-label="2 GiB less">−</button><b id="alMem">${q.mem_lim_gi} GiB</b><button data-allow="mem|2" aria-label="2 GiB more">+</button></span></label>
+        <label>SSH<span><button class="btn" data-sshsw="${d.ssh && d.ssh.on ? 0 : 1}" data-who="${esc(who)}">${d.ssh && d.ssh.on ? "On · turn off" : "Off · turn on"}</button></span></label>
+        <span class="dim" id="alMsg" style="font-size:13px;flex:1 1 220px">${q.by_hand ? `Set by hand. <a href="#" data-allow="reset" style="color:var(--ink)">Back to automatic</a>` : "Automatic: the minimum, plus any approved request."}${q.gpu ? " GPU " + q.gpu + " comes from their approved request." : ""}<br>A change applies at once. Work already running is not stopped; a lower figure counts for what they start next.</span>
+      </div>`;
+    $("#awBox").outerHTML = !r.ok ? `<p class="err">${esc(d.error || "Could not load it.")}</p>` : projects.replace(/<h3 style="margin:14px 0 6px;font-size:15px">What they have started<\/h3>$/, allowHtml + "$&") + (d.not_signed_up
       ? `<p class="sub">${esc(who)} has not signed up yet. The projects above keep running, and become theirs to manage the moment they sign up.</p>`
       : !(d.apps || []).length
       ? `<p class="sub">${esc(d.person || who)} has nothing started in ${esc(d.namespace || "their namespace")}.</p>`
-      : `<p class="sub">Namespace <b>${esc(d.namespace)}</b>${d.quota ? ` · may use ${cores(d.quota.cpu_lim)} cores, ${d.quota.mem_lim_gi} GiB${d.quota.gpu ? ", GPU " + d.quota.gpu : ""}` : ""}. What you do here is recorded in the access log, under your name and theirs.</p>
+      : `<p class="sub">Namespace <b>${esc(d.namespace)}</b>. What you do here is recorded in the access log, under your name and theirs.</p>
         <div class="tablewrap"><table><thead><tr><th>Name</th><th>Image</th><th>State</th><th></th></tr></thead><tbody>${d.apps.map(a => {
           const ended = a.state === "finished" || a.state === "failed", off = a.paused || a.state === "stopped";
           return `<tr><td><b>${esc(a.name)}</b><br><span class="dim" style="font-size:12px">${esc(a.kind)}${a.space ? " in " + esc(a.space) : ""}${a.gpu ? " · GPU " + a.gpu : ""}</span></td><td class="wraps">${esc(a.image)}</td>
             <td class="${a.problem ? "warn" : ""}" style="white-space:normal">${esc(a.problem || a.state)}</td>
             <td>${off && !ended ? btn(a, "restart", "Start") : ""}${!off && !ended ? btn(a, "stop", "Stop") : ""}${a.kind === "job" && ended && !a.of ? btn(a, "retry", "Run again") : ""}${btn(a, "delete", "Remove")}</td></tr>`; }).join("")}</tbody></table></div>`);
     return;
+  }
+  const al = e.target.closest("[data-allow]"), sw = e.target.closest("[data-sshsw]");
+  if (al && $("#allowBox")) {
+    e.preventDefault();
+    const box = $("#allowBox"), who = box.dataset.who, say = t => { if ($("#alMsg")) $("#alMsg").innerHTML = t; };
+    const [what, by] = al.dataset.allow.split("|");
+    if (what === "reset") {
+      const r = await post("/api/admin/allowance", {email: who, reset: true});
+      if (!r.ok) return say(`<span class="warn">${esc((await r.json().catch(() => ({}))).error || "That did not work.")}</span>`);
+      return document.querySelector(`[data-adminwork="${CSS.escape(who)}"]`).click();
+    }
+    // like a shopping basket: the number moves at once, and is saved a moment after the last press
+    const lim = what === "cpu" ? [1, 64] : [2, 256], k = what === "cpu" ? "cpu" : "mem";
+    box.dataset[k] = Math.min(lim[1], Math.max(lim[0], Math.round(+box.dataset[k]) + +by));
+    $("#alCpu").textContent = box.dataset.cpu + " cores"; $("#alMem").textContent = box.dataset.mem + " GiB";
+    say("Saving…");
+    clearTimeout(allowTimer);
+    allowTimer = setTimeout(async () => {
+      const r = await post("/api/admin/allowance", {email: who, cpu: +box.dataset.cpu, mem_gi: +box.dataset.mem}), d = await r.json().catch(() => ({}));
+      if (!$("#allowBox") || $("#allowBox").dataset.who !== who) return;
+      if (!r.ok) return say(`<span class="warn">${esc(d.error || "That did not work.")}</span>`);
+      say(`<span style="color:var(--ok)">Saved ✓</span> ${esc(who)} may now use ${cores(d.quota.cpu_lim)} cores and ${d.quota.mem_lim_gi} GiB. <a href="#" data-allow="reset" style="color:var(--ink)">Back to automatic</a>`);
+    }, 600);
+    return;
+  }
+  if (sw) {
+    const r = await post("/api/admin/ssh", {email: sw.dataset.who, on: sw.dataset.sshsw === "1"});
+    if (!r.ok) return alert((await r.json().catch(() => ({}))).error || "That did not work.");
+    return document.querySelector(`[data-adminwork="${CSS.escape(sw.dataset.who)}"]`).click();
   }
   const dcl = e.target.closest("[data-claim]");
   if (dcl) {

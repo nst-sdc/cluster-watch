@@ -60,6 +60,22 @@ grant, quota, isolation between two students (permissions and network), boost an
 One Python file, standard library only, read-only access to the Kubernetes API. Usage comes from
 metrics-server (refreshes about every 15 s), GPU readings from the DCGM exporter and the HAMi monitor.
 
+## SSH into your own container
+
+Each person's space shows an `ssh <cluster>` line and a one-time set-up command for a laptop (Python 3, nothing else).
+After that `ssh`, `scp` and VS Code's Remote-SSH work from anywhere, with no port opened and no VPN:
+
+- the laptop's helper carries the connection over the dashboard's ordinary web address (`/ws/ssh`), and the dashboard
+  passes it to an SSH server that listens only inside the person's own container;
+- `ssh <cluster>` opens their home base (started for them if it is off); `ssh NAME.<cluster>` opens another running
+  piece of their work, when its image runs as root and has a package installer;
+- it is their container in their namespace, so it is counted, limited and stopped like the rest of their work, and
+  every connection is in the access log;
+- an admin can switch SSH off for one person (open sessions end at once), and a person can make a new access key.
+
+Admins set what one person may use with the plus and minus controls under People → Projects and work → Allowance.
+A change applies at once; work already running is not stopped.
+
 ## History
 
 Usage is written to SQLite in `DATA_DIR` (a 2Gi Longhorn volume in the cluster): one row per active bucket

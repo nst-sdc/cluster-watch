@@ -1535,9 +1535,57 @@ class Provisioner:
             q["cpu"], q["mem_gi"], q["gpu"] = max(q["cpu"], r["cpu"]), max(q["mem_gi"], r["mem_gi"]), max(q["gpu"], r["gpu"])
             keep = keep or bool(r["keep_running"])
         q["cpu_lim"], q["mem_lim_gi"] = max(q["cpu_lim"], q["cpu"] * 2), max(q["mem_lim_gi"], q["mem_gi"] * 2)
+        hand = self.allowance(email)
+        if hand:   # an admin set it by hand: that is the figure, whatever the automatic one would be
+            q["cpu_lim"], q["mem_lim_gi"] = hand
+            q["cpu"], q["mem_gi"] = hand[0] / 2, hand[1] / 2
+            q["by_hand"] = True
         q["keep_running"] = keep
         q["storage_gi"] = max(q["storage_gi"], self.folder_gi(email) + 5)   # a bigger folder an admin gave, plus a little room
         return q
+
+    # The most one person may use, set by an admin by hand. It replaces the automatic figure (the minimum, raised by
+    # approved requests) until an admin puts it back to automatic. Work already running is never stopped by a lower
+    # figure: it applies to what they start next.
+    ALLOW_MAX = {"cpu": 64, "mem_gi": 256}
+    _ALLOW_TABLE = "CREATE TABLE IF NOT EXISTS allowances(email TEXT PRIMARY KEY, cpu REAL, mem_gi REAL, by TEXT, ts INTEGER)"
+
+    def allowance(self, email):
+        db = self._open()
+        try:
+            db.execute(self._ALLOW_TABLE)
+            row = db.execute("SELECT cpu, mem_gi FROM allowances WHERE email=?", (email,)).fetchone()
+        finally:
+            db.close()
+        return (row[0], row[1]) if row else None
+
+    def set_allowance(self, email, cpu, mem_gi, by, ip="", quiet=False):
+        """An admin sets the most one person may use (cores, GiB), or puts it back to automatic (cpu None).
+        Returns (error message or None, the quota now in force)."""
+        db = self._open()
+        try:
+            acc = db.execute("SELECT namespace, status FROM accounts WHERE email=?", (email,)).fetchone()
+            if not acc:
+                return "That person has no namespace on %s yet." % CLUSTER_NAME, None
+            if cpu is not None and not (1 <= cpu <= self.ALLOW_MAX["cpu"] and 1 <= mem_gi <= self.ALLOW_MAX["mem_gi"]):
+                return "Choose from 1 to %d cores and from 1 to %d GiB." % (self.ALLOW_MAX["cpu"], self.ALLOW_MAX["mem_gi"]), None
+            db.execute(self._ALLOW_TABLE)
+            with db:
+                if cpu is None:
+                    db.execute("DELETE FROM allowances WHERE email=?", (email,))
+                else:
+                    db.execute("INSERT OR REPLACE INTO allowances VALUES(?,?,?,?,?)", (email, cpu, mem_gi, by, int(time.time())))
+        finally:
+            db.close()
+        q = self.quota_for(email)
+        if acc["status"] == "active":
+            self._apply(email, acc["namespace"], q)
+            self._set(email, applied=json.dumps(q, sort_keys=True))
+        if not quiet:
+            what = "back to automatic (%g cores, %g GiB)" % (q["cpu_lim"], q["mem_lim_gi"]) if cpu is None else "%g cores, %g GiB" % (cpu, mem_gi)
+            AUTH.log(by, "admin: allowance set", "%s · %s" % (email, what), ip)
+            AUTH.log(email, "an admin set your allowance", "%s · by %s" % (what, by), ip)
+        return None, q
 
     def folder_gi(self, email):
         """Size of this person's saved folder: the standard size, unless an admin gave them a bigger one."""
@@ -1865,6 +1913,9 @@ class Provisioner:
                "Request #%d (%g cores, %g GiB, %d GPU for %d days) was %s by %s." % (
                    rid, r["cpu"], r["mem_gi"], r["gpu"], r["days"], "approved" if approve else "declined", by))
         if approve:
+            hand = self.allowance(r["email"])
+            if hand and (hand[0] < r["cpu"] * 2 or hand[1] < r["mem_gi"] * 2):   # an approval is never silently smaller than asked
+                self.set_allowance(r["email"], max(hand[0], r["cpu"] * 2), max(hand[1], r["mem_gi"] * 2), by, quiet=True)
             self.reconcile_one(r["email"])
         return None
 
@@ -2310,6 +2361,7 @@ class Workspace:
                        gpu=mine["quota"].get("gpu", 0), requests=mine["requests"][:5])
         try:
             out.update(self.list(email))
+            out["ssh"] = SSH.info(email, out["namespace"])
         except PermissionError:
             pass
         if not out.get("account") and PROVISION == "live":  # not here yet: an approval from the other cluster still counts here
@@ -3363,6 +3415,8 @@ class Federation:
                 err = WORK.edit(email, args)
             elif op == "folder":
                 err = WORK.remove_folder(email) if args.get("action") == "delete" else "bad request"
+            elif op == "ssh" and args.get("action") == "reset":
+                err = SSH.reset(email, "through " + via)
             else:
                 err = "bad request"
         except PermissionError as e:
@@ -3522,7 +3576,11 @@ HOME_IMAGE = os.environ.get("HOME_IMAGE", "buildpack-deps:bookworm-curl")
 HOME_PATH = "/data/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 HOME_CMD = ("mkdir -p /data/bin; A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/'); "
             "[ -x /data/bin/kubectl ] || { curl -fsSL -o /data/bin/kubectl.new https://dl.k8s.io/release/v1.31.2/bin/linux/$A/kubectl "
-            "&& chmod +x /data/bin/kubectl.new && mv /data/bin/kubectl.new /data/bin/kubectl; }; exec sleep infinity")
+            "&& chmod +x /data/bin/kubectl.new && mv /data/bin/kubectl.new /data/bin/kubectl; }; "
+            "(command -v sshd >/dev/null 2>&1 || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
+            "--no-install-recommends openssh-server; }) >/dev/null 2>&1 & "
+            # the first process stays a shell that waits, so helpers that end after an SSH or VS Code session are cleared away
+            "while :; do sleep 86400 & wait $!; done")
 _ENVNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}")
 _PIMAGE = re.compile(r"[a-z0-9]([a-z0-9._/:@-]{0,250}[a-z0-9])?")
 
@@ -3606,6 +3664,388 @@ def tunnel_name(pod):
     """What a connect plugin's script gets as $NAME: the work's own name, at most 20 characters."""
     m = re.fullmatch(r"(.+?)-[a-z0-9]{5,10}-[a-z0-9]{5}", pod)
     return re.sub(r"[^a-z0-9-]", "-", (m.group(1) if m else pod))[:20].strip("-") or "workspace"
+
+# ---------------------------------------------------------------- ssh
+# SSH without opening a port: the person's laptop talks to this dashboard over its ordinary web address, and the
+# dashboard passes the bytes to an SSH server inside their own container. So `ssh`, `scp` and VS Code's Remote-SSH
+# work from anywhere, the person is only ever inside their own container (counted and limited like the rest of
+# their work), and an admin can switch it off for one person at once.
+# Two locks: the laptop's access key (who they are, checked here) and their SSH key (checked inside the container).
+SSH_ALIAS = os.environ.get("SSH_ALIAS", "") or re.sub(r"[^a-z0-9]+", "-", CLUSTER_NAME.lower()).strip("-") or "cluster"
+_PUBKEY = re.compile(r"(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)) ([A-Za-z0-9+/]{60,1100}={0,2})(?: .*)?")
+
+# Runs inside the container for every connection. Its real output is the SSH conversation, so everything it has to
+# say itself goes to the other channel, which the laptop's helper prints as a message.
+SSHD_SH = r"""exec 3>&1 1>&2
+U="$CW_USER"
+[ "$(id -u)" = 0 ] || { echo "This container does not run as root, so SSH cannot be set up in it. Use your home base instead."; exit 1; }
+find_sshd() { S=$(command -v sshd 2>/dev/null); [ -n "$S" ] || S=/usr/sbin/sshd; [ -x "$S" ]; }
+if ! find_sshd; then
+  echo "Setting up SSH in this container. This happens once per start and takes up to a minute..."
+  i=0
+  while ! find_sshd && [ $i -lt 30 ]; do
+    if command -v apt-get >/dev/null 2>&1; then (apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server) </dev/null >/dev/null 2>&1
+    elif command -v apk >/dev/null 2>&1; then apk add --no-cache openssh </dev/null >/dev/null 2>&1
+    elif command -v dnf >/dev/null 2>&1; then dnf install -y -q openssh-server </dev/null >/dev/null 2>&1
+    elif command -v yum >/dev/null 2>&1; then yum install -y -q openssh-server </dev/null >/dev/null 2>&1
+    else echo "This image has no package installer, so SSH cannot be set up in it. Use your home base instead."; exit 1; fi
+    find_sshd || sleep 4
+    i=$((i+1))
+  done
+  find_sshd || { echo "SSH could not be installed in this container (no internet from it, or an unusual image)."; exit 1; }
+fi
+H=/root; D=/tmp/.cw-ssh
+if [ -d /data ] && [ -w /data ]; then H=/data; D=/data/.cw-ssh; fi
+mkdir -p "$D" /run/sshd /var/empty 2>/dev/null; chmod 700 "$D"
+[ -f "$D/host_key" ] || ssh-keygen -q -t ed25519 -N "" -f "$D/host_key" >/dev/null 2>&1
+chmod 600 "$D/host_key" 2>/dev/null
+SH=/bin/sh; [ -x /bin/bash ] && SH=/bin/bash
+# Their own name comes first for this account, so the prompt and whoami show it rather than "root".
+grep -q "^$U:" /etc/passwd || { { echo "$U:*:0:0:$U:$H:$SH"; cat /etc/passwd; } > /etc/passwd.cw && cat /etc/passwd.cw > /etc/passwd; rm -f /etc/passwd.cw; }
+printf '%s\n' "$CW_KEYS" > "$D/keys.$$" && chmod 600 "$D/keys.$$" && mv "$D/keys.$$" "$D/keys"
+E=$(env | grep -E '^[A-Za-z_][A-Za-z0-9_]*=[^"]*$' | grep -v -E '^(HOME|USER|LOGNAME|PWD|OLDPWD|SHLVL|SHELL|TERM|MAIL|_|CW_[A-Z]*)=' | sed 's/.*/"&"/' | tr '\n' ' ')
+P=22022; C=/tmp/.cw-sshd
+conf() {
+  echo "Port $P"; echo "ListenAddress 127.0.0.1"; echo "PidFile $C.pid"
+  echo "HostKey $D/host_key"; echo "AuthorizedKeysFile $D/keys"; echo "PubkeyAuthentication yes"; echo "PasswordAuthentication no"
+  echo "PermitRootLogin prohibit-password"; echo "StrictModes no"; echo "AllowUsers $U"; echo "PrintMotd no"
+  echo "Subsystem sftp internal-sftp"; echo "AcceptEnv LANG LC_*"
+  echo "ClientAliveInterval 20"; echo "ClientAliveCountMax 3"   # a laptop that vanished is let go after a minute
+  [ "$1" = full ] && { echo "UsePAM no"; echo "KbdInteractiveAuthentication no"; [ -n "$E" ] && echo "SetEnv $E"; }
+  return 0
+}
+# The SSH server listens only inside this container, on its own loopback address; nothing outside can reach it.
+if ! { [ -f "$C.pid" ] && kill -0 "$(cat "$C.pid")" 2>/dev/null; }; then
+  conf full > "$C.conf.$$"
+  "$S" -t -f "$C.conf.$$" >/dev/null 2>&1 || conf > "$C.conf.$$"
+  mv "$C.conf.$$" "$C.conf"
+  "$S" -f "$C.conf" -E "$C.log" </dev/null >/dev/null 2>&1
+fi
+if command -v bash >/dev/null 2>&1; then
+  exec bash -c 'i=0; until exec 4<>/dev/tcp/127.0.0.1/'$P'; do i=$((i+1)); [ $i -gt 25 ] && { echo "The SSH server in this container did not start." >&2; exit 1; }; sleep 0.2; done 2>/dev/null
+cat <&0 >&4 2>/dev/null & W=$!
+cat <&4 >&3 2>/dev/null & R=$!
+wait -n; kill $W $R 2>/dev/null; wait; exit 0'
+elif command -v nc >/dev/null 2>&1; then
+  sleep 1; exec nc 127.0.0.1 $P >&3
+else
+  echo "This image has neither bash nor nc, so SSH cannot be carried into it. Use your home base instead."; exit 1
+fi
+"""
+
+# What runs on the laptop as ssh's ProxyCommand. Standard library only, so there is nothing to install.
+SSH_PROXY_PY = r'''#!/usr/bin/env python3
+"""cluster-watch SSH helper: carries one SSH connection to your own container through the dashboard's web address.
+ssh runs it for you (it is the ProxyCommand in ~/.ssh/config); you never need to start it yourself."""
+import base64, json, os, socket, ssl, struct, sys, threading, time, urllib.parse
+
+
+def fail(text):
+    sys.stderr.write("cluster-watch: %s\n" % text)
+    sys.stderr.flush()
+    os._exit(1)
+
+
+def connect(u):
+    port = u.port or (443 if u.scheme == "https" else 80)
+    def raw():
+        return socket.create_connection((u.hostname, port), timeout=30)
+    if u.scheme != "https":
+        return raw()
+    last = None
+    for ca in (None, "/etc/ssl/cert.pem", "certifi"):
+        try:
+            if ca == "certifi":
+                import certifi
+                ca = certifi.where()
+            ctx = ssl.create_default_context(cafile=ca)
+            return ctx.wrap_socket(raw(), server_hostname=u.hostname)
+        except (ssl.SSLCertVerificationError, ImportError, FileNotFoundError) as e:
+            last = e
+    fail("this Python cannot check the dashboard's certificate (%s). On a Mac, run 'Install Certificates.command' "
+         "from the Python folder in Applications, or use /usr/bin/python3." % last)
+
+
+def main():
+    if len(sys.argv) < 5:
+        fail("this is run by ssh, not by hand. Use: ssh <cluster name>")
+    url, cid, alias, host = sys.argv[1:5]
+    here = os.path.dirname(os.path.abspath(__file__))
+    try:
+        with open(os.path.join(here, "cluster-watch-%s.key" % cid)) as f:
+            key = f.read().strip()
+    except OSError:
+        fail("this laptop is not set up yet. Run the set-up command shown on the dashboard.")
+    name = host[:-len(alias) - 1] if host.endswith("." + alias) else ""
+    u = urllib.parse.urlsplit(url)
+    try:
+        s = connect(u)
+    except OSError as e:
+        fail("could not reach %s (%s). Check your internet connection." % (u.hostname, e))
+    s.sendall(("GET /ws/ssh?host=%s HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+               "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer %s\r\n"
+               "User-Agent: cluster-watch-ssh/1\r\n\r\n" % (urllib.parse.quote(name), u.netloc,
+                                                         base64.b64encode(os.urandom(16)).decode(), key)).encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        d = s.recv(4096)
+        if not d:
+            fail("the dashboard closed the connection.")
+        buf += d
+    head, _, buf = buf.partition(b"\r\n\r\n")
+    if b" 101" not in head.split(b"\r\n")[0]:
+        s.settimeout(3)
+        try:
+            buf += s.recv(4096)
+        except OSError:
+            pass
+        try:
+            why = json.loads(buf[buf.index(b"{"):].decode("utf-8", "replace"))["error"]
+        except Exception:
+            why = "the dashboard refused (%s)." % head.split(b"\r\n")[0].decode("ascii", "replace")
+        fail(why)
+    s.settimeout(None)
+    if os.name == "nt":
+        import msvcrt
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
+    lock = threading.Lock()
+
+    def send(op, data=b""):
+        n, mask = len(data), os.urandom(4)
+        if n < 126:
+            head = bytes([0x80 | op, 0x80 | n])
+        elif n < 65536:
+            head = bytes([0x80 | op, 0x80 | 126]) + struct.pack(">H", n)
+        else:
+            head = bytes([0x80 | op, 0x80 | 127]) + struct.pack(">Q", n)
+        if n:
+            m = (mask * (n // 4 + 1))[:n]
+            data = (int.from_bytes(data, "big") ^ int.from_bytes(m, "big")).to_bytes(n, "big")
+        with lock:
+            s.sendall(head + mask + data)
+
+    def keys():
+        try:
+            while True:
+                d = os.read(0, 32768)
+                if not d:
+                    break
+                send(2, d)
+        except OSError:
+            pass
+        os._exit(0)
+
+    def alive():
+        while True:
+            time.sleep(25)
+            try:
+                send(9)
+            except OSError:
+                os._exit(0)
+
+    threading.Thread(target=keys, daemon=True).start()
+    threading.Thread(target=alive, daemon=True).start()
+    while True:
+        while True:   # one whole frame
+            n, need = len(buf), 2
+            if n >= 2:
+                ln = buf[1] & 127
+                need = 2 + (2 if ln == 126 else 8 if ln == 127 else 0)
+                if n >= need:
+                    size = ln if ln < 126 else int.from_bytes(buf[2:need], "big")
+                    if n >= need + size:
+                        break
+            try:
+                d = s.recv(65536)
+            except OSError:
+                d = b""
+            if not d:
+                os._exit(0)
+            buf += d
+        op, msg, buf = buf[0] & 15, buf[need:need + size], buf[need + size:]
+        if op in (0, 2):
+            while msg:
+                msg = msg[os.write(1, msg):]
+        elif op == 1:
+            sys.stderr.write("cluster-watch: %s\n" % msg.decode("utf-8", "replace").strip())
+            sys.stderr.flush()
+        elif op == 9:
+            send(10, msg)
+        elif op == 8:
+            os._exit(0)
+
+
+main()
+'''
+
+# What a person runs once on each laptop: `curl -fsSL <dashboard>/ssh/setup | python3 - <their access key>`.
+SSH_SETUP_PY = r'''"""Sets this laptop up to reach your own container on the cluster with plain `ssh`. Safe to run again."""
+import json, os, subprocess, sys, urllib.error, urllib.request
+
+URL, CID, ALIAS = "__URL__", "__CID__", "__ALIAS__"
+PROXY = __PROXY__
+
+
+def main():
+    if len(sys.argv) < 2 or not sys.argv[1].startswith("cw1."):
+        sys.exit("Copy the whole set-up command from the dashboard: it ends with your access key.")
+    key = sys.argv[1].strip()
+    d = os.path.join(os.path.expanduser("~"), ".ssh")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    ident = os.path.join(d, "cluster-watch_ed25519")
+    if not os.path.exists(ident):
+        try:
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "cluster-watch", "-f", ident], check=True)
+        except (OSError, subprocess.CalledProcessError):
+            sys.exit("ssh-keygen was not found or failed. Install OpenSSH (on Windows: Settings > Optional features > OpenSSH Client) and run this again.")
+    with open(ident + ".pub") as f:
+        pub = f.read().strip()
+    req = urllib.request.Request(URL + "/api/ssh/key", json.dumps({"pub": pub}).encode(),
+                                 {"Content-Type": "application/json", "Authorization": "Bearer " + key,
+                                  "User-Agent": "cluster-watch-ssh/1"})
+    try:
+        ctx = None
+        try:
+            got = json.load(urllib.request.urlopen(req, timeout=30))
+        except urllib.error.URLError as e:
+            if "CERTIFICATE_VERIFY_FAILED" not in str(e) or not os.path.exists("/etc/ssl/cert.pem"):
+                raise
+            import ssl
+            ctx = ssl.create_default_context(cafile="/etc/ssl/cert.pem")
+            got = json.load(urllib.request.urlopen(req, timeout=30, context=ctx))
+    except urllib.error.HTTPError as e:
+        try:
+            why = json.load(e)["error"]
+        except Exception:
+            why = "the dashboard refused (%d)." % e.code
+        sys.exit("Not set up: " + why)
+    except Exception as e:
+        sys.exit("Not set up: could not reach %s (%s)." % (URL, e))
+    for name, text in (("cluster-watch-%s.key" % CID, key + "\n"), ("cluster-watch-proxy.py", PROXY)):
+        path = os.path.join(d, name)
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            f.write(text)
+    proxy = os.path.join(d, "cluster-watch-proxy.py")
+    start, end = "# >>> cluster-watch %s (written by the dashboard's set-up command)" % CID, "# <<< cluster-watch %s" % CID
+    block = "\n".join([start, "Host %s *.%s" % (ALIAS, ALIAS), "  User %s" % got["user"], '  IdentityFile "%s"' % ident,
+                       "  IdentitiesOnly yes", '  ProxyCommand "%s" "%s" %s %s %s %%n' % (sys.executable or "python3", proxy, URL, CID, ALIAS),
+                       "  ServerAliveInterval 30", "  StrictHostKeyChecking no", "  UserKnownHostsFile /dev/null", "  LogLevel ERROR", end, ""])
+    conf = os.path.join(d, "config")
+    old = ""
+    if os.path.exists(conf):
+        with open(conf) as f:
+            old = f.read()
+    if start in old and end in old:
+        old = old[:old.index(start)] + old[old.index(end) + len(end):].lstrip("\n")
+    with open(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+        f.write(block + ("\n" + old if old.strip() else ""))
+    print("Done. From now on:\n\n    ssh %s\n\nopens your own container on %s. In VS Code, Remote-SSH lists it as \"%s\"." % (ALIAS, got.get("cluster", ALIAS), ALIAS))
+
+
+main()
+'''
+
+
+class SshAccess:
+    def __init__(self, path):
+        self.path = path
+        self.lock, self.live = threading.Lock(), collections.defaultdict(set)   # open connections, so access can be cut at once
+        db = sqlite3.connect(path, timeout=10)
+        db.execute("CREATE TABLE IF NOT EXISTS ssh(email TEXT PRIMARY KEY, ver INTEGER DEFAULT 1, pubkeys TEXT DEFAULT '', "
+                   "off INTEGER DEFAULT 0, used INTEGER DEFAULT 0)")
+        db.commit()
+        db.close()
+
+    def _row(self, email):
+        db = sqlite3.connect(self.path, timeout=10)
+        row = db.execute("SELECT ver, pubkeys, off, used FROM ssh WHERE email=?", (email,)).fetchone()
+        db.close()
+        return row or (1, "", 0, 0)
+
+    def _put(self, email, **cols):
+        db = sqlite3.connect(self.path, timeout=10)
+        with db:
+            db.execute("INSERT OR IGNORE INTO ssh(email) VALUES(?)", (email,))
+            db.execute("UPDATE ssh SET %s WHERE email=?" % ",".join(k + "=?" for k in cols), list(cols.values()) + [email])
+        db.close()
+
+    def key(self, email):
+        """This person's access key for their laptops. The same every time, until they or an admin make a new one."""
+        return "cw1.%s.%s" % (base64.urlsafe_b64encode(email.encode()).decode().rstrip("="),
+                              AUTH._sign("ssh|%s|%d" % (email, self._row(email)[0]))[:40])
+
+    def who(self, key):
+        """(e-mail address, None) for a valid access key, or (None, why not)."""
+        try:
+            tag, raw, _sig = key.split(".")
+            email = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4)).decode()
+        except Exception:
+            return None, "That access key is not valid. Copy the set-up command from the dashboard again."
+        if tag != "cw1" or not AUTH.allowed(email) or not hmac.compare_digest(key, self.key(email)):
+            return None, "That access key is no longer valid. Run the set-up command from the dashboard again."
+        if self._row(email)[2]:
+            return None, "An admin has switched SSH off for your account."
+        return email, None
+
+    @staticmethod
+    def user(ns):
+        """The name they sign in with inside the container: their namespace's name."""
+        u = re.sub(r"[^a-z0-9_-]", "", ns[2:] if ns.startswith("s-") else ns)[:30].strip("-")
+        return u if u and u != "root" and not u[0].isdigit() else "student"
+
+    def add_key(self, email, pub, ip):
+        """Remember a laptop's SSH key. Returns an error message, or None."""
+        m = _PUBKEY.fullmatch(" ".join(str(pub).split()))
+        if not m:
+            return "That is not an SSH public key."
+        line, have = "%s %s" % (m.group(1), m.group(2)), [k for k in self._row(email)[1].split("\n") if k]
+        if line not in have:
+            self._put(email, pubkeys="\n".join((have + [line])[-5:]))   # the five laptops set up most recently
+            AUTH.log(email, "set up SSH on a laptop", "%d key%s on record" % (min(5, len(have) + 1), "" if not have else "s"), ip)
+        return None
+
+    def keys(self, email):
+        return self._row(email)[1]
+
+    def touch(self, email):
+        self._put(email, used=int(time.time()))
+
+    def opened(self, email, sock, on=True):
+        with self.lock:
+            (self.live[email].add if on else self.live[email].discard)(sock)
+
+    def cut(self, email):
+        """End every SSH connection this person has open through this dashboard."""
+        with self.lock:
+            socks = list(self.live.get(email, ()))
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def reset(self, email, ip):
+        self._put(email, ver=self._row(email)[0] + 1, pubkeys="")
+        self.cut(email)
+        AUTH.log(email, "made a new SSH access key", "laptops set up before are cut off", ip)
+
+    def switch(self, email, on, by, ip):
+        self._put(email, off=0 if on else 1)
+        if not on:
+            self.cut(email)
+        AUTH.log(by, "admin: SSH switched " + ("on" if on else "off"), email, ip)
+        AUTH.log(email, "an admin switched your SSH " + ("on" if on else "off"), "by " + by, ip)
+
+    def info(self, email, ns, secret=True):
+        ver, pubkeys, off, used = self._row(email)
+        out = {"alias": SSH_ALIAS, "user": self.user(ns), "on": not off, "laptops": len([k for k in pubkeys.split("\n") if k]), "used": used}
+        if secret and not off and PUBLIC_URL:
+            out["setup"] = "curl -fsSL %s/ssh/setup | python3 - %s" % (PUBLIC_URL, self.key(email))
+        return out
+
+
+SSH = SshAccess(STORE.path)
 
 # ---------------------------------------------------------------- http
 
@@ -3694,6 +4134,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/ws/term", "/ws/logs", "/ws/plug"):
             return self._ws(path)
+        if path == "/ws/ssh":
+            return self._ssh()
+        if path == "/ssh/setup":   # the set-up script itself holds no secret: the access key is typed after it
+            base = PUBLIC_URL or "https://" + re.sub(r"[^A-Za-z0-9.:\[\]-]", "", self.headers.get("Host", ""))
+            text = SSH_SETUP_PY.replace("__URL__", base).replace("__CID__", CLUSTER_ID).replace("__ALIAS__", SSH_ALIAS).replace("__PROXY__", repr(SSH_PROXY_PY))
+            return self._send(200, text.encode(), "text/x-python; charset=utf-8", extra=(("Cache-Control", "no-store"),))
         if path.startswith("/static/"):
             name = path[8:]
             got = static_file(name) if name in STATIC else None
@@ -3832,6 +4278,8 @@ class Handler(BaseHTTPRequestHandler):
                 if not out.get("namespace"):   # no namespace here yet: they have not signed up on this cluster
                     out["not_signed_up"] = True
                 out["buckets"] = WORK.buckets_of(who)
+                if out.get("ssh"):
+                    out["ssh"].pop("setup", None)   # their access key is theirs alone
             except Exception as e:
                 print("admin work view failed: %s: %s" % (type(e).__name__, e), flush=True)
                 out = {"error": "Their work could not be read just now."}
@@ -3961,7 +4409,99 @@ class Handler(BaseHTTPRequestHandler):
             if ks:
                 ks.close()
 
-    def _relay(self, ks, rest, term):
+    def _ssh_pod(self, email, name, say):
+        """The running pod behind one of this person's things, starting their home base first if need be. None: told why."""
+        told = ""
+        for i in range(60):
+            try:
+                got = WORK.list(email)
+            except Exception as e:
+                print("ssh: listing failed: %s: %s" % (type(e).__name__, e), flush=True)
+                say("The cluster could not be reached just now. Try again in a moment.")
+                return None
+            app = next((a for a in got["apps"] if a["name"] == name), None)
+            pod = next((p for p in got["pods"] if p["app"] == name and p["phase"] == "Running"), None)
+            if pod:
+                return pod["name"]
+            if i == 0:
+                if app and app.get("state") in ("finished", "failed"):
+                    say("%s has ended, so there is nothing to connect to." % name)
+                    return None
+                try:
+                    if not app:
+                        if name != HOME_NAME:
+                            say("You have nothing called %s. The names are on the dashboard, under Your work." % name)
+                            return None
+                        err = WORK.deploy(email, {"kind": "home"})
+                    else:
+                        err = WORK.act(email, name, "restart") if app.get("paused") or app.get("state") == "stopped" else None
+                except PermissionError as e:
+                    err = str(e)
+                if err:
+                    say(err)
+                    return None
+                say("Starting your container. The first time this takes a minute or two...")
+            elif app and app.get("problem") and app["problem"] != told:
+                told = app["problem"]
+                say(told)
+            time.sleep(3)
+        say("It is taking longer than usual. Look at it on the dashboard, then try again.")
+        return None
+
+    def _ssh(self):
+        key, qs = self.headers.get("Sec-WebSocket-Key", ""), urllib.parse.parse_qs(self.path.partition("?")[2])
+        auth = self.headers.get("Authorization", "")
+        email, why = SSH.who(auth[7:].strip()) if auth.startswith("Bearer ") else (None, "Access key missing.")
+        if not email:
+            return self._json(401, {"error": why})
+        name = qs.get("host", [""])[0].strip().lower() or HOME_NAME
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not key or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?", name):
+            return self._json(400, {"error": "bad request"})
+        try:
+            ns, tok = WORK._acc(email)
+        except PermissionError as e:
+            return self._json(409, {"error": str(e)})
+        if not STREAMS.enter(email + " ssh"):
+            return self._json(429, {"error": "Too many SSH connections open. Close one first."})
+        ks = None
+        try:
+            self.close_connection = True
+            self.send_response(101)
+            self.send_header("Upgrade", "websocket")
+            self.send_header("Connection", "Upgrade")
+            self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()).decode())
+            self.end_headers()
+            say = lambda text: self._ws_send(1, text.encode())
+            pod = self._ssh_pod(email, name, say)
+            if not pod:
+                return self._ws_send(8, b"\x03\xe8")
+            run = "CW_USER=%s\nCW_KEYS='%s'\n%s" % (SSH.user(ns), SSH.keys(email), SSHD_SH)
+            q = urllib.parse.urlencode([("command", "sh"), ("command", "-c"), ("command", run), ("stdin", "true"),
+                                        ("stdout", "true"), ("stderr", "true")])
+            ks, status, rest = kube_stream(tok, "/api/v1/namespaces/%s/pods/%s/exec?%s" % (ns, pod, q), upgrade=True)
+            AUTH.log(email, "connected by SSH", "%s/%s" % (ns, pod), self._ip())
+            SSH.touch(email)
+            if status != 101:
+                say({404: "That container is gone.", 403: "The cluster does not allow that."}.get(status, "The cluster refused (%d)." % status))
+                return self._ws_send(8, b"\x03\xe8")
+            SSH.opened(email, self.connection)
+            self._relay(ks, rest, True, raw=True)
+        except (OSError, ValueError) as e:
+            print("ssh ended: %s: %s" % (type(e).__name__, e), flush=True)
+        finally:
+            SSH.opened(email, self.connection, False)
+            STREAMS.leave(email + " ssh")
+            for sock in (ks, self.connection):
+                try:
+                    if sock:
+                        sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+            if ks:
+                ks.close()
+
+    def _relay(self, ks, rest, term, raw=False):
         """One thread moves bytes both ways until either side closes. Browser frames: binary = keys typed,
         text = {"resize": [columns, rows]} or a keep-alive. To the browser: binary = output."""
         me = self.connection
@@ -3990,7 +4530,11 @@ class Handler(BaseHTTPRequestHandler):
                         ks.sendall(ws_frame(10, msg, mask=True))
                     elif op in (1, 2) and msg:
                         if msg[0] in (1, 2):
-                            self._ws_send(2, msg[1:])
+                            if raw and msg[0] == 2:   # SSH: what the set-up script says goes as a message, not into the stream
+                                if msg[1:].strip():
+                                    self._ws_send(1, msg[1:])
+                            else:
+                                self._ws_send(2, msg[1:])
                         elif msg[0] == 3:  # how the command ended
                             try:
                                 st = json.loads(msg[1:])
@@ -4000,7 +4544,7 @@ class Handler(BaseHTTPRequestHandler):
                                 text = st.get("message", "")
                                 if "executable file not found" in text or "no such file" in text:
                                     text = "This image has no shell, so a terminal cannot be opened in it."
-                                self._ws_send(2, ("\r\n" + text[:300] + "\r\n").encode())
+                                self._ws_send(1 if raw else 2, ("\r\n" + text[:300] + "\r\n").encode())
             if me in ready:
                 data = me.recv(65536)
                 if not data:
@@ -4055,7 +4599,18 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 print("peer request failed: %s: %s" % (type(e).__name__, e), flush=True)
                 return self._json(200, {"ok": False, "error": "%s could not do that just now." % CLUSTER_NAME})
-        fwd = {"/api/me/deploy": "deploy", "/api/me/app": "app", "/api/me/folder": "folder", "/api/me/request": "request", "/api/me/edit": "edit"}.get(path)
+        if path == "/api/ssh/key":   # a laptop's set-up script handing over its SSH key, carrying the person's access key
+            auth = self.headers.get("Authorization", "")
+            who, why = SSH.who(auth[7:].strip()) if auth.startswith("Bearer ") else (None, "Access key missing.")
+            if not who:
+                return self._json(401, {"error": why})
+            try:
+                ns = WORK._acc(who)[0]
+            except PermissionError as e:
+                return self._json(409, {"error": str(e)})
+            err = SSH.add_key(who, body.get("pub", ""), self._ip())
+            return self._json(400 if err else 200, {"ok": not err, "error": err, "user": SSH.user(ns), "alias": SSH_ALIAS, "cluster": CLUSTER_NAME})
+        fwd = {"/api/me/deploy": "deploy", "/api/me/app": "app", "/api/me/folder": "folder", "/api/me/request": "request", "/api/me/edit": "edit", "/api/me/ssh": "ssh"}.get(path)
         cid = str(body.pop("cluster", "") or "")
         if fwd and cid and cid != CLUSTER_ID:  # the same action, on the other cluster
             who, peer = self._who(), FED.peer(cid)
@@ -4148,6 +4703,33 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(401, {"error": "sign in"})
             err = AUTH.set_name(who, str(body.get("name", "")), ip, need_github=True)
             self._json(400 if err else 200, {"ok": not err, "error": err})
+        elif path == "/api/me/ssh":   # a new access key: every laptop set up before stops working
+            who = self._who()
+            if not who:
+                return self._json(401, {"error": "sign in"})
+            if body.get("action") != "reset":
+                return self._json(400, {"error": "bad request"})
+            SSH.reset(who, ip)
+            self._json(200, {"ok": True})
+        elif path in ("/api/admin/allowance", "/api/admin/ssh"):
+            who = self._who()
+            if not who or who not in ADMIN_EMAILS:
+                return self._json(403, {"error": "admins only"})
+            target, q = str(body.get("email", "")).strip().lower(), None
+            try:
+                if path.endswith("ssh"):
+                    err = None if PROV.has_account(target) else "That person has no namespace here yet."
+                    if not err:
+                        SSH.switch(target, bool(body.get("on")), who, ip)
+                elif body.get("reset"):
+                    err, q = PROV.set_allowance(target, None, None, who, ip)
+                else:
+                    err, q = PROV.set_allowance(target, float(body.get("cpu")), float(body.get("mem_gi")), who, ip)
+            except (TypeError, ValueError):
+                err = "bad request"
+            except Exception as e:
+                err = "The cluster refused: %s" % str(e)[:160]
+            self._json(400 if err else 200, {"ok": not err, "error": err, "quota": q})
         elif path == "/api/admin/folder":  # an admin giving someone a bigger saved folder
             who = self._who()
             if not who or who not in ADMIN_EMAILS:

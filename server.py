@@ -1777,6 +1777,9 @@ class Provisioner:
             notify(r["email"], "Your extra %s quota has ended" % CLUSTER_NAME, "Request #%d has run out and your namespace is back to the minimum quota." % r["id"])
         for acc in accounts:
             self.reconcile_one(acc["email"])
+        for who in {r["email"] for r in done}:
+            if not self.quota_for(who).get("gpu"):   # no approval left: `ssh gpu.<cluster>` closes until the next one
+                WORK.gpu_ended(who)
         self._reclaim([a for a in accounts if a["status"] == "active"], now)
 
     def _reclaim(self, accounts, now):
@@ -2381,6 +2384,12 @@ class Workspace:
         if home:
             body = {"kind": "app", "name": HOME_NAME, "image": HOME_IMAGE, "command": HOME_CMD, "folder": True,
                     "cpu": 0.5, "mem_mi": 1024, "env": {"PATH": HOME_PATH}}
+        gbox = body.get("kind") == "gpubase"   # their GPU container, sized from what they were approved and have free
+        if gbox:
+            size = self._gpu_box(email)
+            if isinstance(size, str):
+                return size
+            body = dict(size, kind="app", name=GPU_NAME, image=GPU_HOME_IMAGE, command=GPU_CMD, folder=True, env={})
         tpl = None   # a start plugin: a workspace that opens that plugin's web page instead of VS Code
         if str(body.get("kind", "")).startswith("plugin:"):
             tpl = PLUGINS.get(str(body["kind"])[7:])
@@ -2504,6 +2513,10 @@ class Workspace:
         if home:
             pod["serviceAccountName"] = "u-" + ns[2:]   # kubectl inside it is them: it sees and changes only their namespace
             pod["hostname"] = HOME_NAME                   # the same machine name after every restart
+        if gbox:
+            pod["hostname"] = GPU_NAME
+            ctr["imagePullPolicy"] = "IfNotPresent"       # several GB: never fetched again once a machine has it
+            ctr["securityContext"] = {"runAsUser": 0}
         if shell:
             labels[self.KIND_LABEL] = "shell"
             pod["serviceAccountName"] = "u-" + ns[2:]   # their own limited account: kubectl sees and changes only their namespace
@@ -2528,6 +2541,13 @@ class Workspace:
                        securityContext={"fsGroup": 1000, "fsGroupChangePolicy": "OnRootMismatch"},
                        affinity={"podAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": [{
                            "labelSelector": {"matchLabels": {self.HOME_LABEL: "1"}}, "topologyKey": "kubernetes.io/hostname"}]}})
+        if home and folder:
+            # The saved folder stays on the machine that first holds it, and GPU work must be next to it. So a home base
+            # goes to a machine with a GPU when one has room; that way `ssh gpu.<cluster>` finds the folder beside it.
+            gn = sorted(gpu_nodes())
+            if gn:
+                pod["affinity"]["nodeAffinity"] = {"preferredDuringSchedulingIgnoredDuringExecution": [{"weight": 50, "preference": {
+                    "matchExpressions": [{"key": "kubernetes.io/hostname", "operator": "In", "values": gn}]}}]}
         meta = {"name": name, "labels": labels}
         tmpl = {"metadata": {"labels": labels}, "spec": pod}
         try:
@@ -2592,6 +2612,46 @@ class Workspace:
             ns, name, image[:80], cpu, mem, (" · %d GPU" % gpu if gpu else "") + (" · %g h limit" % hours if kind in ("job", "cron") else "") + (" · " + schedule if kind == "cron" else ""),
             " · saved folder" if folder else "", " · https://" + host if host else ""))
         return None
+
+    def _gpu_box(self, email):
+        """Size of this person's GPU container: {"cpu", "mem_mi", "gpu"}, or the reason they cannot have one now."""
+        PROV.adopt(email, force=True)   # what the other cluster's admins approved counts here
+        units = int(PROV.quota_for(email).get("gpu") or 0)
+        if not units:
+            return ("You have no GPU approved on %s right now. Ask for one on the dashboard (Ask for more compute); "
+                    "this works as soon as an admin approves it." % CLUSTER_NAME)
+        ns, tok = self._acc(email)
+        cpu, mem = 2.0, 6144
+        try:
+            st = kube_as(tok, "GET", "/api/v1/namespaces/%s/resourcequotas/student-quota" % ns).get("status") or {}
+            hard, used = st.get("hard") or {}, st.get("used") or {}
+            cpu = min(8.0, cpu_q(hard["limits.cpu"]) - cpu_q(used.get("limits.cpu")))
+            mem = min(32768, int((mem_q(hard["limits.memory"]) - mem_q(used.get("limits.memory"))) / 2**20))
+        except (urllib.error.HTTPError, KeyError):
+            pass
+        cpu = int(cpu * 4) / 4
+        if cpu < 1 or mem < 2048:
+            return ("A GPU container needs at least 1 core and 2 GiB, and your other work is using most of your allowance. "
+                    "Stop something on the dashboard first, or ask an admin for more.")
+        gn = gpu_nodes()
+        try:
+            away = sorted({(p["metadata"].get("labels") or {}).get("app", "?") for p in kube_as(tok, "GET", "/api/v1/namespaces/%s/pods" % ns)["items"]
+                           if (p["metadata"].get("labels") or {}).get(self.HOME_LABEL) == "1" and not p["metadata"].get("deletionTimestamp")
+                           and p["spec"].get("nodeName") and p["spec"]["nodeName"] not in gn and self._pod_state(p) in ("Pending", "Running")})
+        except urllib.error.HTTPError:
+            away = []
+        if gn and away:
+            return ("Your saved folder is in use by %s on a machine without a GPU, and the folder can only be on one machine at a time. "
+                    "Stop %s on the dashboard, then run this again." % (", ".join(away), "it" if len(away) == 1 else "them"))
+        return {"cpu": cpu, "mem_mi": mem, "gpu": min(units, GPU_PER_CARD)}
+
+    def gpu_ended(self, email):
+        """Their GPU approval ran out: the GPU container is stopped (its files stay in the saved folder)."""
+        try:
+            if not self.act(email, GPU_NAME, "stop"):
+                AUTH.log(email, "GPU container stopped", "the approval ran out")
+        except Exception as e:
+            print("stopping %s's GPU container failed: %s: %s" % (email, type(e).__name__, e), flush=True)
 
     def act(self, email, name, action, space=None):
         if action not in ("delete", "restart", "stop", "retry", "rollback"):
@@ -3581,6 +3641,25 @@ HOME_CMD = ("mkdir -p /data/bin; A=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/a
             "--no-install-recommends openssh-server; }) >/dev/null 2>&1 & "
             # the first process stays a shell that waits, so helpers that end after an SSH or VS Code session are cleared away
             "while :; do sleep 86400 & wait $!; done")
+# The GPU twin of the home base: `ssh gpu.<cluster>` opens it once an admin has approved a GPU request, and it is
+# stopped when that approval runs out. It takes one card's worth of what was approved and whatever cores and memory
+# the person has free. The image is run as root so the SSH server and their own packages can be installed.
+GPU_NAME = "gpu"
+GPU_HOME_IMAGE = os.environ.get("GPU_HOME_IMAGE", "quay.io/jupyter/pytorch-notebook:cuda12-latest")
+GPU_CMD = ("(command -v sshd >/dev/null 2>&1 || { apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "
+           "--no-install-recommends openssh-server; }) >/dev/null 2>&1 & while :; do sleep 86400 & wait $!; done")
+
+
+def gpu_nodes():
+    """Names of the machines that have a GPU."""
+    try:
+        return {n["metadata"]["name"] for n in kube_get("/api/v1/nodes")["items"]
+                if str((n.get("status", {}).get("allocatable") or {}).get("nvidia.com/gpu", "0")) not in ("0", "")}
+    except Exception as e:
+        print("could not list GPU machines: %s: %s" % (type(e).__name__, e), flush=True)
+        return set()
+
+
 _ENVNAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,60}")
 _PIMAGE = re.compile(r"[a-z0-9]([a-z0-9._/:@-]{0,250}[a-z0-9])?")
 
@@ -4420,7 +4499,7 @@ class Handler(BaseHTTPRequestHandler):
     def _ssh_pod(self, email, name, say):
         """The running pod behind one of this person's things, starting their home base first if need be. None: told why."""
         told = ""
-        for i in range(60):
+        for i in range(240 if name == GPU_NAME else 60):   # a GPU image is several GB the first time on a machine
             try:
                 got = WORK.list(email)
             except Exception as e:
@@ -4436,13 +4515,16 @@ class Handler(BaseHTTPRequestHandler):
                     say("%s has ended, so there is nothing to connect to." % name)
                     return None
                 try:
+                    off = app and (app.get("paused") or app.get("state") == "stopped")
                     if not app:
-                        if name != HOME_NAME:
+                        if name not in (HOME_NAME, GPU_NAME):
                             say("You have nothing called %s. The names are on the dashboard, under Your work." % name)
                             return None
-                        err = WORK.deploy(email, {"kind": "home"})
+                        err = WORK.deploy(email, {"kind": "home" if name == HOME_NAME else "gpubase"})
+                    elif off and name == GPU_NAME and isinstance(WORK._gpu_box(email), str):
+                        err = WORK._gpu_box(email)   # no approval any more, or the folder is elsewhere
                     else:
-                        err = WORK.act(email, name, "restart") if app.get("paused") or app.get("state") == "stopped" else None
+                        err = WORK.act(email, name, "restart") if off else None
                 except PermissionError as e:
                     err = str(e)
                 if err:

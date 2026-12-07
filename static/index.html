@@ -599,6 +599,7 @@ function histShell(sinceText) {
   return `<div class="ranges"><div class="seg" role="group" aria-label="Period">${RANGES.map(([k, l]) =>
     `<button data-range="${k}" aria-pressed="${k === histRange}">${l}</button>`).join("")}</div><span class="since">${sinceText}</span></div>
     <p class="note" id="hNote" style="margin:-4px 0 14px" hidden></p>
+    <p class="note" id="hWork" style="margin:-4px 0 14px" hidden></p>
     <div class="facts" id="hFacts"></div>
     <div class="chartbox"><h3>CPU <span><i class="key"></i>used</span><span><i class="key res"></i>reserved</span></h3><div class="plot" id="hCpu"></div></div>
     <div class="chartbox"><h3>Memory <span><i class="key"></i>used</span><span><i class="key res"></i>reserved</span></h3><div class="plot" id="hMem"></div></div>
@@ -607,18 +608,20 @@ function histShell(sinceText) {
 const fact = (k, v, s) => `<div class="tile"><h4>${k}</h4><div class="v num">${v}</div><div class="s num">${s}</div></div>`;
 
 async function loadHistory() {
-  const id = openBucket, seq = ++histSeq;
+  const id = openBucket, seq = ++histSeq, work = openWork, key = work ? work.key : id;
   if (!id) return;
   let d;
   try {
-    const r = await fetch(`/api/history?bucket=${encodeURIComponent(id)}&range=${histRange}${histFirst ? "&open=1" : ""}`, {cache: "no-store"});
+    const r = await fetch(`/api/history?bucket=${encodeURIComponent(key)}&range=${histRange}${histFirst ? "&open=1" : ""}`, {cache: "no-store"});
     histFirst = false;
     if (r.status === 401) return poll();
     if (!r.ok) return;
     d = await r.json();
   } catch (e) { return; }
-  if (seq !== histSeq || id !== openBucket || !$("#hFacts")) return;
+  if (seq !== histSeq || id !== openBucket || work !== openWork || !$("#hFacts")) return;
   const s = d.summary, cluster = id === "_cluster";
+  $("#hWork").hidden = !work;
+  if (work) $("#hWork").innerHTML = `The graphs below show <strong>${esc(work.name)}</strong> only. <button class="link" data-workback="1">Show the whole bucket</button>`;
   if (!s) { $("#hFacts").innerHTML = ""; $("#hCpu").innerHTML = $("#hMem").innerHTML = `<div class="emptyplot">Nothing recorded yet.</div>`; return; }
   // Say so when the chosen period reaches back further than the recording does.
   const firstPt = d.points.find(p => p[1] !== null), began = firstPt ? firstPt[0] : d.recording_since;
@@ -644,8 +647,11 @@ async function loadHistory() {
     `</tbody></table></div>` : "";
 }
 
+let openWork = null, insideOpen = {};
+// Graphs per piece of work and the inside view are answered by this dashboard, so only for this cluster's own tab.
+const localView = () => { const me = ((state && state.clusters) || []).find(c => c.self); return !me || !state.cluster_id || state.cluster_id === me.id; };
 function openDialog(id, title, sinceText) {
-  openBucket = id; histFirst = true;
+  openBucket = id; histFirst = true; openWork = null; insideOpen = {};
   $("#dTitle").textContent = title;
   $("#dBody").innerHTML = histShell(sinceText) + `<div id="dLive"></div>`;
   const e = entity(id);
@@ -691,14 +697,19 @@ function renderLive() {
     fact("Namespaces", b.namespaces.length, esc(b.namespaces.slice(0, 4).join(", ")) + (b.namespaces.length > 4 ? "…" : "")) + `</div>` +
     (b.pods.length ? `<div class="tablewrap" style="margin:0 -18px -16px"><table><thead><tr><th>Process</th><th>Owner</th><th>Type</th><th>State</th><th class="r">CPU</th><th class="r">Reserved</th><th class="r">Limit</th>
     <th class="r">Memory</th><th class="r">Reserved</th><th class="r">Limit</th><th class="r">GPU</th><th class="r">Restarts</th><th class="r">Age</th><th>Node</th><th>Image</th></tr></thead><tbody>` +
-    b.pods.map(p => `<tr><td><b>${esc(p.name)}</b><br><span style="color:var(--muted);font-size:12px">${esc(p.ns)}${p.owner ? " · " + esc(p.owner) : ""}</span></td>
+    b.pods.map(p => { const ik = p.ns + "|" + p.name, io = insideOpen[ik], here = localView() && !b.cluster && p.work && b.kind !== "node"; return `<tr><td><b>${esc(p.name)}</b><br><span style="color:var(--muted);font-size:12px">${esc(p.ns)}${p.owner ? " · " + esc(p.owner) : ""}</span>${here ? `<br><button class="link" data-work="${esc("work:" + p.ns + "/" + p.work)}" data-wname="${esc(p.work)}">Its graph</button>${p.phase === "Running" ? ` · <button class="link" data-inside="${esc(ik)}">${io ? "Hide what is running inside" : "What is running inside"}</button>` : ""}` : ""}</td>
       <td>${p.bucket ? `<button class="link" data-id="${esc(p.bucket)}">${esc(p.bucket)}</button>` : esc(p.ns)}<br><span style="color:var(--muted);font-size:12px">${esc(p.bucket_kind || "")}${(state.emails && state.emails[p.bucket] && state.emails[p.bucket][0]) ? " · " + esc(state.emails[p.bucket][0]) : ""}</span></td>
       <td class="dim">${(p.owner || "").split("/")[0] || "Pod"}</td>
       <td class="${p.phase === "Running" ? "dim" : p.phase === "Pending" ? "warn" : "bad"}">${esc(p.phase)}</td>
       <td class="r ${p.cpu_lim && p.cpu >= p.cpu_lim * .95 ? "bad" : ""}"><b>${cores(p.cpu)}</b></td><td class="r dim">${p.cpu_req ? cores(p.cpu_req) : "—"}</td><td class="r dim">${p.cpu_lim ? cores(p.cpu_lim) : "none"}</td>
       <td class="r"><b>${mem(p.mem)}</b></td><td class="r dim">${p.mem_req ? mem(p.mem_req) : "—"}</td><td class="r dim">${p.mem_lim ? mem(p.mem_lim) : "none"}</td>
       <td class="r">${p.gpu ? p.gpu + (p.gpu_mem ? " · " + mem(p.gpu_mem) : "") : "—"}</td><td class="r ${p.restarts > 5 ? "warn" : "dim"}">${p.restarts}</td><td class="r dim">${age(p.age)}</td>
-      <td class="dim">${esc(p.node)}</td><td class="wraps">${esc(p.image)}</td></tr>`).join("") + `</tbody></table></div>`
+      <td class="dim">${esc(p.node)}</td><td class="wraps">${esc(p.image)}</td></tr>` + (io ? `<tr><td colspan="15" style="background:var(--bg);white-space:normal">${
+        io.loading ? `<span class="dim">Measuring for a second…</span>` : io.error ? `<span class="warn">${esc(io.error)}</span>`
+        : !io.procs.length ? `<span class="dim">Nothing is running inside it apart from the container's own start command.</span>`
+        : `<table style="margin:0;width:auto;max-width:min(980px,84vw);table-layout:auto"><thead><tr><th class="r">CPU now</th><th class="r">Memory</th><th class="r">Running for</th><th>Running inside ${esc(p.work || p.name)}</th></tr></thead><tbody>${io.procs.map(q =>
+            `<tr><td class="r ${q.cpu >= .05 ? "" : "dim"}"><b>${cores(q.cpu)}</b></td><td class="r">${mem(q.mem)}</td><td class="r dim">${age(q.age)}</td><td style="font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:normal;word-break:break-all">${esc(q.cmd.length > 160 ? q.cmd.slice(0, 160) + "…" : q.cmd)}</td></tr>`).join("")}</tbody></table>
+           <span class="dim" style="font-size:12.5px">Measured ${esc(stamp(io.ts, true))}. <button class="link" data-inside="${esc(ik)}" data-again="1">Measure again</button></span>`}</td></tr>` : ""); }).join("") + `</tbody></table></div>`
     : `<p class="note">Nothing is running here right now.</p>`));
 }
 
@@ -1463,6 +1474,25 @@ async function renderPeople(force) {
     renderPeople(true);
   };
 }
+document.addEventListener("click", async e => {
+  const wk = e.target.closest("[data-work]"), wb = e.target.closest("[data-workback]"), ins = e.target.closest("[data-inside]");
+  if (wk || wb) {
+    openWork = wk ? {key: wk.dataset.work, name: wk.dataset.wname} : null;
+    loadHistory();
+    if ($("#dBody")) $("#dBody").scrollTop = 0;
+    return;
+  }
+  if (!ins) return;
+  const key = ins.dataset.inside, [ns, pod] = key.split("|");
+  if (insideOpen[key] && !ins.dataset.again) { delete insideOpen[key]; return renderLive(); }
+  insideOpen[key] = {loading: true};
+  renderLive();
+  let d = {};
+  try { const r = await fetch(`/api/inside?ns=${encodeURIComponent(ns)}&pod=${encodeURIComponent(pod)}`, {cache: "no-store"}); d = await r.json(); } catch (err) { d = {error: "Could not reach the dashboard."}; }
+  if (!insideOpen[key]) return;
+  insideOpen[key] = d.error ? {error: d.error} : {procs: d.procs || [], ts: d.ts};
+  renderLive();
+});
 let allowTimer = 0;
 document.addEventListener("click", async e => {
   const aw = e.target.closest("[data-adminwork]"), aa = e.target.closest("[data-adminact]");

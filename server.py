@@ -448,6 +448,7 @@ class Collector:
     # -- one snapshot
 
     def collect(self):
+        self._work_rec = {}
         now = time.time()
         ns_items = kube_get("/api/v1/namespaces")["items"]
         # Ended-with-an-error pods are read separately and capped: a machine in trouble can leave thousands of evicted
@@ -573,6 +574,13 @@ class Collector:
                     nl["cpu_req"] += creq
                     nl["mem_req"] += mreq
             g = gpu_pods.get((ns, meta["name"]), {})
+            # One history line per piece of work (an app, a job, a schedule), so its own graph can be drawn. Pods come and
+            # go under new names; the work's name stays. Cluster services are left out.
+            owner0 = (meta.get("ownerReferences") or [{}])[0]
+            work = (meta.get("labels") or {}).get("app") or re.sub(r"-[a-z0-9]{8,10}$", "", owner0.get("name") or "") or meta["name"]
+            if kind != "platform" and phase == "Running":
+                w = self._work_rec.setdefault("work:%s/%s" % (ns, work), [0.0, 0.0, 0.0, 0.0, 0])
+                w[0] += cpu; w[1] += mem; w[2] += creq; w[3] += mreq; w[4] += 1
             b["cpu"] += cpu
             b["mem"] += mem
             b["gpu_mem_used"] += g.get("mem", 0.0)
@@ -588,6 +596,7 @@ class Collector:
                 "age": age_seconds(status.get("startTime") or meta.get("creationTimestamp", ""), now),
                 "image": ", ".join(sorted({c["image"] for c in spec.get("containers", [])})),
                 "owner": ("%s/%s" % (owner_ref.get("kind"), owner_ref.get("name"))) if owner_ref else "",
+                "work": work,
             })
 
         for q in quotas:
@@ -699,6 +708,7 @@ class Collector:
             if n["ready"]:
                 rec["node:" + n["name"]] = (n["cpu"], n["mem"], n["cpu_req"], n["mem_req"], n["pods"])
         rec[CLUSTER_KEY] = (tot["cpu"], tot["mem"], cpu_req, mem_req, sum(b["running"] for b in buckets.values()))
+        rec.update({k: tuple(v) for k, v in self._work_rec.items()})
         try:
             STORE.add(now, rec)
         except sqlite3.Error as e:
@@ -858,7 +868,7 @@ class Store:
             if bucket == CLUSTER_KEY:
                 top = [{"id": r[0], "core_hours": round(r[1] / 60, 2), "peak_cpu": round(r[2], 2),
                         "avg_mem": int(r[3] / tot_n) if tot_n else 0, "active_pct": round(r[4] / tot_n * 100, 1) if tot_n else 0}
-                       for r in db.execute("SELECT bucket, SUM(cpu), MAX(cpu_max), SUM(mem), SUM({n}) FROM {t} WHERE ts>=? AND bucket!=? AND bucket NOT LIKE 'node:%'"
+                       for r in db.execute("SELECT bucket, SUM(cpu), MAX(cpu_max), SUM(mem), SUM({n}) FROM {t} WHERE ts>=? AND bucket!=? AND bucket NOT LIKE 'node:%' AND bucket NOT LIKE 'work:%'"
                                            " GROUP BY bucket ORDER BY 2 DESC LIMIT 25".format(n=n, t=table),
                                            (start - start % step, CLUSTER_KEY))]
             return {"bucket": bucket, "range": rng, "step": step, "recording_since": first, "points": points,
@@ -3744,6 +3754,80 @@ def tunnel_name(pod):
     m = re.fullmatch(r"(.+?)-[a-z0-9]{5,10}-[a-z0-9]{5}", pod)
     return re.sub(r"[^a-z0-9-]", "-", (m.group(1) if m else pod))[:20].strip("-") or "workspace"
 
+# What is running inside one container, measured over one second: a line per process with the cores it is using
+# now, its memory, how long it has run and its command. Read from /proc, so it needs nothing installed in the image.
+INSIDE_SH = r"""# cw-inside
+t() { cat /proc/[0-9]*/stat 2>/dev/null; }
+{ t | sed 's/^/A /'; sleep 1; t | sed 's/^/B /'; } | awk -v up="$(cut -d' ' -f1 /proc/uptime)" '
+{ tag=$1; pid=$2; s=$0; sub(/^.*\) /,"",s); split(s,f," "); k=f[12]+f[13];
+  if (tag=="A") a[pid]=k; else if (pid in a) printf "%s\t%s\t%d\t%d\t%.0f\n", pid, f[2], k-a[pid], f[22]*4, up-f[20]/100 }' |
+while IFS="$(printf '\t')" read -r pid ppid dt rss el; do
+  c=$(tr '\0\n' '  ' < /proc/$pid/cmdline 2>/dev/null | cut -c1-300)
+  [ -n "$c" ] && printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pid" "$ppid" "$dt" "$rss" "$el" "$c"
+done
+"""
+
+
+def kube_run(token, ns, pod, script, wait=12):
+    """Run a short script in a container and return (what it printed, error message or None)."""
+    q = urllib.parse.urlencode([("command", "sh"), ("command", "-c"), ("command", script), ("stdout", "true"), ("stderr", "true")])
+    ks, status, rest = kube_stream(token, "/api/v1/namespaces/%s/pods/%s/exec?%s" % (ns, pod, q), upgrade=True)
+    try:
+        if status != 101:
+            return "", {404: "That container is gone.", 403: "The cluster does not allow looking inside this one."}.get(
+                status, "It is not running, so there is nothing to look at." if status == 400 else "The cluster refused (%d)." % status)
+        ks.settimeout(wait)
+        buf, out, data, first = WSBuf(rest), [], b"", True
+        while True:
+            for op, msg in buf.feed(data):
+                if op == 8:
+                    return b"".join(out).decode("utf-8", "replace"), None
+                if op == 9:
+                    ks.sendall(ws_frame(10, msg, mask=True))
+                elif op in (1, 2) and msg and msg[0] == 1:
+                    out.append(msg[1:])
+                elif op in (1, 2) and msg and msg[0] == 3 and b"executable file not found" in msg:
+                    return "", "This image has no shell, so its processes cannot be listed."
+            data = ks.recv(65536)
+            if not data:
+                return b"".join(out).decode("utf-8", "replace"), None
+    except (OSError, ValueError):
+        return "", "It did not answer in time. Try again."
+    finally:
+        try:
+            ks.close()
+        except OSError:
+            pass
+
+
+def inside(token, ns, pod):
+    """The processes in one container: ([{pid, cpu, mem, age, cmd}], error message or None)."""
+    text, err = kube_run(token, ns, pod, INSIDE_SH)
+    if err:
+        return [], err
+    rows, own = [], set()
+    for line in text.splitlines():
+        part = line.split("\t", 5)
+        if len(part) == 6 and part[0].isdigit():
+            rows.append(part)
+            if "cw-inside" in part[5]:
+                own.add(part[0])
+    out = []
+    # the SSH plumbing is not their work either: the server that listens inside the container and the relay per connection
+    plumbing = {r[0] for r in rows if "/dev/tcp/127.0.0.1/22022" in r[5] or ".cw-sshd.conf" in r[5]}
+    for pid, ppid, dt, rss, el, cmd in rows:
+        if pid in own or ppid in own or pid in plumbing or (ppid in plumbing and cmd.strip() == "cat") or cmd.startswith("sshd: "):
+            continue
+        if pid == "1" or (ppid == "1" and cmd.strip() == "sleep 86400"):   # the container's own start command, idling
+            continue
+        try:
+            out.append({"pid": int(pid), "cpu": round(int(dt) / 100, 2), "mem": int(rss) * 1024, "age": max(0, int(float(el))), "cmd": cmd.strip()[:300]})
+        except ValueError:
+            continue
+    out.sort(key=lambda r: (-r["cpu"], -r["mem"]))
+    return out[:200], None
+
+
 # ---------------------------------------------------------------- ssh
 # SSH without opening a port: the person's laptop talks to this dashboard over its ordinary web address, and the
 # dashboard passes the bytes to an SSH server inside their own container. So `ssh`, `scp` and VS Code's Remote-SSH
@@ -4324,17 +4408,52 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, dict(view, me=me, clusters=clusters, peer=True, peer_name=(entry or {}).get("name", want),
                                             peer_age=int(time.time() - PEERCACHE.get(want)["ts"])))
             self._json(200, dict(own_view(), me=me, clusters=clusters))
+        elif path == "/api/inside":   # what is running inside one container, for its owner and for admins
+            qs = urllib.parse.parse_qs(self.path.partition("?")[2])
+            ns, pod = qs.get("ns", [""])[0], qs.get("pod", [""])[0]
+            if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", ns) or not re.fullmatch(r"[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?", pod):
+                return self._json(400, {"error": "bad request"})
+            with COLLECTOR.lock:
+                owner_b = next((b["id"] for b in COLLECTOR.adm_obj.get("buckets", []) if ns in b.get("namespaces", [])), "")
+            if not owner_b or not (admin or owner_b in mine):
+                return self._json(403, {"error": "Only the owner and admins can look inside this."})
+            tok = None
+            try:
+                tok = WORK._acc(email, ns)[1]           # their own namespace, or a project an admin gave them
+            except PermissionError:
+                if admin:   # an admin looking at someone's work: with that person's own access, as the other admin actions do
+                    db = PROV._open()
+                    row = db.execute("SELECT email FROM accounts WHERE namespace=? AND status='active'", (ns,)).fetchone()
+                    db.close()
+                    try:
+                        tok = WORK._acc(row["email"])[1] if row else open(os.path.join(SA_DIR, "token")).read().strip()
+                    except (PermissionError, OSError):
+                        tok = None
+            if not tok:
+                return self._json(409, {"error": "This container cannot be looked into from the dashboard."})
+            try:
+                procs, err = inside(tok, ns, pod)
+            except Exception as e:
+                print("inside %s/%s failed: %s: %s" % (ns, pod, type(e).__name__, e), flush=True)
+                procs, err = [], "The cluster could not be reached just now."
+            if admin and owner_b not in mine:
+                AUTH.log(email, "looked inside a container", "%s/%s" % (ns, pod), self._ip())
+            self._json(400 if err else 200, {"procs": procs, "error": err, "ts": int(time.time())})
         elif path == "/api/history":
             qs = urllib.parse.parse_qs(self.path.partition("?")[2])
             rng = qs.get("range", ["24h"])[0]
-            bucket = qs.get("bucket", [CLUSTER_KEY])[0][:80]
+            bucket = qs.get("bucket", [CLUSTER_KEY])[0][:200]
             if rng not in RANGES:
                 return self._json(400, {"error": "unknown range"})
             shared = bucket == CLUSTER_KEY or bucket.startswith("node:")
-            if not (admin or shared or bucket in mine):
+            owner_b = bucket
+            if bucket.startswith("work:"):   # one piece of work: whoever may open its bucket may open it
+                with COLLECTOR.lock:
+                    owner_b = next((b["id"] for b in COLLECTOR.adm_obj.get("buckets", []) if bucket[5:].split("/")[0] in b.get("namespaces", [])), "")
+            if not (admin or shared or owner_b in mine):
                 AUTH.log(email, "refused profile", bucket, self._ip())
                 return self._json(403, {"error": "Only the owner and admins can open this profile."})
-            if not shared and qs.get("open", [""])[0] == "1":
+            if not shared and qs.get("open", [""])[0] == "1" and not bucket.startswith("work:"):
                 AUTH.log(email, "opened profile", bucket, self._ip())
             data = STORE.query(bucket, rng)
             if not admin:

@@ -1444,6 +1444,22 @@ def notify(email, subject, text):
         print("notify %s failed: %s" % (email, e), flush=True)
 
 
+def admin_list():
+    """The admins a person can send a request to: address and the name they go by here."""
+    return [{"email": e, "name": AUTH.name_of(e) or e.split("@")[0]} for e in sorted(ADMIN_EMAILS)]
+
+
+def ask_admins(choice, subject, text, link):
+    """Mail a request to the admin the person chose, or to all of them. The mail ends with a link that opens the
+    dashboard on that request. Returns who it went to, as written into the request."""
+    choice = str(choice or "").strip().lower()
+    to = [choice] if choice in ADMIN_EMAILS else sorted(ADMIN_EMAILS)
+    for admin in to:
+        notify(admin, subject, "%s\n\nOpen it to approve or decline:\n%s\n\n%s" % (
+            text, link, "It was sent to you only." if len(to) == 1 and len(ADMIN_EMAILS) > 1 else "It was sent to all admins; whoever answers first settles it."))
+    return to[0] if len(to) == 1 and len(ADMIN_EMAILS) > 1 else "all admins"
+
+
 class Provisioner:
     """Gives each verified address one namespace at the minimum quota, queues people when the cluster
     is full, applies approved boosts until they expire, and stops workloads nobody has used for weeks.
@@ -1897,16 +1913,23 @@ class Provisioner:
             if db.execute("SELECT COUNT(*) FROM requests WHERE email=? AND status='pending'", (email,)).fetchone()[0] >= 2:
                 return "You already have two requests waiting for an answer."
             with db:
-                db.execute("INSERT INTO requests(email, created, cpu, mem_gi, gpu, days, keep_running, urgent, reason, status)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,'pending')",
-                           (email, int(time.time()), cpu, mem, gpu, days, int(bool(body.get("keep_running"))),
-                            int(bool(body.get("urgent"))), reason))
+                rid = db.execute("INSERT INTO requests(email, created, cpu, mem_gi, gpu, days, keep_running, urgent, reason, status)"
+                                 " VALUES(?,?,?,?,?,?,?,?,?,'pending')",
+                                 (email, int(time.time()), cpu, mem, gpu, days, int(bool(body.get("keep_running"))),
+                                  int(bool(body.get("urgent"))), reason)).lastrowid
         finally:
             db.close()
-        AUTH.log(email, "asked for more", "%g cores, %g GiB, %d GPU for %d days%s" % (cpu, mem, gpu, days, " · URGENT" if body.get("urgent") else ""))
-        if body.get("urgent"):
-            for admin in ADMIN_EMAILS:
-                notify(admin, "Urgent compute request from %s" % email, "%s asks for %g cores, %g GiB, %d GPU for %d days:\n\n%s" % (email, cpu, mem, gpu, days, reason))
+        sent = ask_admins(body.get("admin"), "%sCompute request from %s on %s" % ("Urgent: " if body.get("urgent") else "", AUTH.name_of(email) or email, CLUSTER_NAME),
+                          "%s (%s) asks for %g cores, %g GiB of memory and %d GPU for %d days on %s.\n\nWhat it is for:\n%s" % (
+                              AUTH.name_of(email) or email, email, cpu, mem, gpu, days, CLUSTER_NAME, reason),
+                          "%s/#request=%d" % (PUBLIC_URL, rid))
+        db = self._open()
+        with db:
+            if "asked" not in [c[1] for c in db.execute("PRAGMA table_info(requests)")]:
+                db.execute("ALTER TABLE requests ADD COLUMN asked TEXT DEFAULT ''")
+            db.execute("UPDATE requests SET asked=? WHERE id=?", (sent, rid))
+        db.close()
+        AUTH.log(email, "asked for more", "%g cores, %g GiB, %d GPU for %d days%s · sent to %s" % (cpu, mem, gpu, days, " · URGENT" if body.get("urgent") else "", sent))
         return None
 
     def decide(self, rid, approve, by):
@@ -2006,7 +2029,7 @@ class Provisioner:
             return {"mode": PROVISION, "account": None, "requests": []}
         return {"mode": PROVISION, "kubeconfig": bool(PUBLIC_API), "gpu_unit_mib": GPU_MEM_MIB, "gpu_per_card": GPU_PER_CARD,
                 "account": dict(acc, applied=None, ahead=ahead), "quota": self.quota_for(email),
-                "minimum": MIN_QUOTA, "limits": MAX_BOOST, "requests": reqs,
+                "minimum": MIN_QUOTA, "limits": MAX_BOOST, "requests": reqs, "admins": admin_list(),
                 "idle": {"warn_days": IDLE_WARN_DAYS, "stop_days": IDLE_STOP_DAYS, "busy_hours": PRESSURE_IDLE_HOURS,
                          "busy_grace": PRESSURE_GRACE_MINUTES}}
 
@@ -2858,12 +2881,13 @@ class Workspace:
             if db.execute("SELECT 1 FROM claims WHERE email=? AND namespace=? AND status='pending'", (email, ns)).fetchone():
                 return "You have already asked for that one. An admin will answer."
             with db:
-                db.execute("INSERT INTO claims(email, namespace, reason, status, created) VALUES(?,?,?,'pending',?)", (email, ns, reason, int(time.time())))
+                cid = db.execute("INSERT INTO claims(email, namespace, reason, status, created) VALUES(?,?,?,'pending',?)", (email, ns, reason, int(time.time()))).lastrowid
         finally:
             db.close()
-        AUTH.log(email, "asked for a project", "%s · %s" % (ns, reason[:120]))
-        for admin in ADMIN_EMAILS:
-            notify(admin, "%s asks for the project %s" % (email, ns), "%s says the namespace %s on %s is theirs:\n\n%s\n\nApprove or decline on the dashboard." % (email, ns, CLUSTER_NAME, reason))
+        sent = ask_admins(body.get("admin"), "%s asks for the project %s on %s" % (AUTH.name_of(email) or email, ns, CLUSTER_NAME),
+                          "%s (%s) says the namespace %s on %s is theirs:\n\n%s" % (AUTH.name_of(email) or email, email, ns, CLUSTER_NAME, reason),
+                          "%s/#claim=%d" % (PUBLIC_URL, cid))
+        AUTH.log(email, "asked for a project", "%s · %s · sent to %s" % (ns, reason[:120], sent))
         return None
 
     @staticmethod

@@ -1006,6 +1006,7 @@ async function renderMine(force) {
         <label>${d.gpu_unit_mib ? `GPU memory, in ${d.gpu_unit_mib / 1000} GB shares of one card (${d.limits.gpu} = a whole ${d.limits.gpu * d.gpu_unit_mib / 1000} GB card)` : "GPUs"}<input type="number" name="gpu" min="0" max="${d.limits.gpu}" step="1" value="0" required></label>
         <label>For how many days<input type="number" name="days" min="1" max="${d.limits.days}" step="1" value="3" required></label>
         <label class="wide">What is it for?<textarea name="reason" rows="2" minlength="10" maxlength="500" required></textarea></label>
+        <label class="wide">Send it to<select name="admin" ${INP}><option value="">All admins</option>${(d.admins || []).map(x => `<option value="${esc(x.email)}">${esc(x.name)} · ${esc(x.email)}</option>`).join("")}</select></label>
         <label class="chk"><input type="checkbox" name="urgent"> Urgent</label>
         <label class="chk wide"><input type="checkbox" name="keep_running"> Long-running work: do not stop it for being idle</label>
         <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Send request</button><span class="err" id="askErr"></span></div>
@@ -1015,6 +1016,7 @@ async function renderMine(force) {
         <p class="sub wide" style="margin:0">If it ran under your own name, <b>Connect GitHub</b> above brings it back by itself. If it sits in a namespace with no owner on record, ask for it here: an admin checks and hands it to you, and it then appears under Your work with logs, terminal, stop and start.</p>
         <label>Namespace name<input name="namespace" required pattern="[a-z0-9]([a-z0-9\\-]{0,61}[a-z0-9])?" placeholder="exactly as in Rancher or kubectl" ${INP}></label>
         <label class="wide">Why is it yours?<textarea name="reason" rows="2" required minlength="5" placeholder="What it is, and who can confirm"></textarea></label>
+        <label class="wide">Send it to<select name="admin" ${INP}><option value="">All admins</option>${(d.admins || []).map(x => `<option value="${esc(x.email)}">${esc(x.name)} · ${esc(x.email)}</option>`).join("")}</select></label>
         <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Ask for it</button><span class="err" id="claimErr"></span></div>
       </form>
       ${(d.claims || []).length ? `<div class="tablewrap" style="margin:10px -18px 0"><table><thead><tr><th>Project</th><th>Status</th><th>Asked</th></tr></thead><tbody>` +
@@ -1027,7 +1029,7 @@ async function renderMine(force) {
   if ($("#workBox")) renderWork();
   if ($("#claimForm")) $("#claimForm").onsubmit = async e => {
     e.preventDefault();
-    const f = new FormData(e.target), r = await post("/api/me/claim", {namespace: f.get("namespace"), reason: f.get("reason")});
+    const f = new FormData(e.target), r = await post("/api/me/claim", {namespace: f.get("namespace"), reason: f.get("reason"), admin: f.get("admin") || ""});
     if (!r.ok) { $("#claimErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send it."; return; }
     renderMine(true);
   };
@@ -1035,9 +1037,11 @@ async function renderMine(force) {
   if ($("#askForm")) $("#askForm").onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target), body = {cpu: +f.get("cpu"), mem_gi: +f.get("mem_gi"), gpu: +f.get("gpu"), days: +f.get("days"),
-      reason: f.get("reason"), urgent: f.has("urgent"), keep_running: f.has("keep_running"), cluster: f.get("cluster") || ""};
+      reason: f.get("reason"), urgent: f.has("urgent"), keep_running: f.has("keep_running"), cluster: f.get("cluster") || "", admin: f.get("admin") || ""};
+    const sentTo = f.get("admin") ? e.target.querySelector("[name=admin]").selectedOptions[0].textContent.split(" · ")[0] : "all admins";
     const r = await post("/api/me/request", body);
     if (!r.ok) { $("#askErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send."; return; }
+    alert(`Sent to ${sentTo} by e-mail. You will get a mail when it is answered, and it shows under Your requests meanwhile.`);
     $("#askBox").open = false;
     renderMine(true);
   };
@@ -1434,13 +1438,13 @@ async function renderPeople(force) {
   const c = d.compute, pend = c.requests.filter(r => r.status === "pending");
   const reqHtml = `<div class="section-head"><h2>Requests for more compute</h2><p>${pend.length ? pend.length + " waiting for an answer" : "Nothing waiting"}. Minimum-quota namespaces are granted automatically${c.mode === "live" ? "" : " — <b>preview mode, nothing is created on the cluster</b>"}; ${c.accounts.filter(x => x.status === "active").length} granted, ${c.accounts.filter(x => x.status === "waiting").length} on the waiting list.</p></div>
     <div class="panel tablewrap">${c.requests.length ? `<table><thead><tr><th>Who</th><th>Asks for</th><th>Why</th><th>Status</th><th>Asked</th><th></th></tr></thead><tbody>` +
-    c.requests.map(r => `<tr><td><b>${esc(d.names[r.email] || r.email)}</b>${d.names[r.email] ? `<br><span style="font-size:12.5px;color:var(--muted)">${esc(r.email)}</span>` : ""}</td><td>${esc(reqLine(r))}${r.urgent ? ` <span class="st declined">urgent</span>` : ""}${r.keep_running ? ` <span class="st">no idle stop</span>` : ""}</td>
+    c.requests.map(r => `<tr data-req="${r.id}"><td><b>${esc(d.names[r.email] || r.email)}</b>${d.names[r.email] ? `<br><span style="font-size:12.5px;color:var(--muted)">${esc(r.email)}</span>` : ""}</td><td>${esc(reqLine(r))}${r.urgent ? ` <span class="st declined">urgent</span>` : ""}${r.keep_running ? ` <span class="st">no idle stop</span>` : ""}</td>
       <td class="wraps" style="color:var(--ink)">${esc(r.reason)}</td><td><span class="st ${esc(r.status)}">${esc(r.status)}</span>${r.decided_by ? `<br><span style="font-size:12px;color:var(--muted)">${esc(r.decided_by)}</span>` : ""}</td>
-      <td class="dim">${esc(stamp(r.created, true))}</td><td>${r.status === "pending" ? `<button class="btn primary" data-decide="${r.id}|1">Approve</button> <button class="btn" data-decide="${r.id}|0">Decline</button>` : r.status === "approved" ? `<span class="dim" style="color:var(--muted)">until ${esc(stamp(r.expires, true))}</span>` : ""}</td></tr>`).join("") + `</tbody></table>`
+      <td class="dim">${esc(stamp(r.created, true))}${r.asked ? `<br><span style="font-size:12px">sent to ${esc(r.asked)}</span>` : ""}</td><td>${r.status === "pending" ? `<button class="btn primary" data-decide="${r.id}|1">Approve</button> <button class="btn" data-decide="${r.id}|0">Decline</button>` : r.status === "approved" ? `<span class="dim" style="color:var(--muted)">until ${esc(stamp(r.expires, true))}</span>` : ""}</td></tr>`).join("") + `</tbody></table>`
     : `<p class="note" style="margin:0;padding:18px">No requests yet.</p>`}</div>`;
   const cl = d.claims || [], unowned = state ? state.buckets.filter(b => b.kind === "project" && !((state.emails || {})[b.id] || []).length) : [];
   const claimHtml = `<div class="section-head"><h2>Projects from before this page</h2><p>${unowned.length} project namespace${unowned.length === 1 ? " has" : "s have"} no owner on record (${unowned.filter(b => b.running).length} with something running); only admins see them, marked <span class="chip warn">no owner</span> under Projects. They are never stopped automatically. When someone asks for one, approving gives their account ordinary student rights in that namespace and puts it on their page.</p></div>` +
-    (cl.length ? `<div class="tablewrap"><table><thead><tr><th>Who</th><th>Project</th><th>Why</th><th>Asked</th><th></th></tr></thead><tbody>` + cl.map(c => `<tr><td>${esc(c.email)}</td><td><b>${esc(c.namespace)}</b></td><td style="white-space:normal">${esc(c.reason)}</td>
+    (cl.length ? `<div class="tablewrap"><table><thead><tr><th>Who</th><th>Project</th><th>Why</th><th>Asked</th><th></th></tr></thead><tbody>` + cl.map(c => `<tr data-clm="${c.id}"><td>${esc(c.email)}</td><td><b>${esc(c.namespace)}</b></td><td style="white-space:normal">${esc(c.reason)}</td>
       <td class="dim">${esc(stamp(c.created, true))}</td><td>${c.status === "pending" ? `<button class="btn primary" data-claim="${c.id}|1">Give it to them</button> <button class="btn" data-claim="${c.id}|0">Decline</button>` : `<span class="st ${esc(c.status)}">${esc(c.status)}</span> <span class="dim">by ${esc(c.decided_by || "")}</span>`}</td></tr>`).join("") + `</tbody></table></div>` : `<p class="sub">Nobody has asked for one.</p>`);
   const rn = d.rancher || [], unk = rn.filter(r => !r.email), act = unk.filter(r => r.running > 0);
   const whoHtml = `<div class="section-head"><h2>Who is who</h2><p>Everyone who signs in here is tied to an institute e-mail <b>and</b> a GitHub account, so their namespaces and usage are known by name, address and institute. Rancher only knows a GitHub account: of its ${rn.length} GitHub sign-ins, <b>${rn.length - unk.length}</b> are identified here and <b>${unk.length}</b> are not yet${unk.length ? ` (${act.length} of those with something running now)` : ""}. They become identified the moment they sign in here once with the same GitHub account. ${d.rancher_gate === "enforce" ? `<b>The same rule is applied to Rancher:</b> an unidentified account is switched off (its running work is not touched) and switched back on by itself when the person signs in here.` : d.rancher_gate === "preview" ? `<b>Preview:</b> the list shows which accounts would be switched off in Rancher; nothing is changed yet.` : `Rancher itself is left as it is.`} <a href="/api/admin/people?format=csv" style="color:var(--ink);font-weight:600">Download the full list (CSV)</a></p></div>` +
@@ -1463,6 +1467,7 @@ async function renderPeople(force) {
     <div class="panel tablewrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th><th>From</th></tr></thead><tbody>` +
     d.log.map(l => `<tr><td class="dim">${esc(stamp(l.ts, true))}</td><td>${esc(l.email)}</td><td class="${l.action.startsWith("refused") ? "bad" : ""}">${esc(l.action)}</td><td class="dim">${esc(l.detail)}</td><td class="dim">${esc(l.ip)}</td></tr>`).join("") + `</tbody></table></div>`;
   if ($("#lkEmail")) { $("#lkEmail").value = keep[0]; $("#lkBucket").value = keep[1]; }
+  jumpToAsked();
   $("#linkForm").onsubmit = async e => {
     e.preventDefault();
     const r = await post("/api/admin/link", {email: $("#lkEmail").value, bucket: $("#lkBucket").value, on: true});
@@ -1493,6 +1498,18 @@ document.addEventListener("click", async e => {
   insideOpen[key] = d.error ? {error: d.error} : {procs: d.procs || [], ts: d.ts};
   renderLive();
 });
+// The link in a request's e-mail: #request=12 or #claim=3. It is remembered across the sign-in, then the admin is
+// taken to that row, which is outlined.
+try { const m = /^#(request|claim)=(\d+)$/.exec(location.hash); if (m) { sessionStorage.setItem("cwAsked", m[1] + "=" + m[2]); history.replaceState(null, "", location.pathname); } } catch (e) {}
+function jumpToAsked() {
+  let v = ""; try { v = sessionStorage.getItem("cwAsked") || ""; } catch (e) {}
+  if (!v) return;
+  const [kind, id] = v.split("="), row = document.querySelector(kind === "request" ? `tr[data-req="${id}"]` : `tr[data-clm="${id}"]`);
+  try { sessionStorage.removeItem("cwAsked"); } catch (e) {}
+  if (!row) return alert("That request is no longer in the list; it may have been answered already.");
+  row.style.outline = "2px solid var(--ok)"; row.style.outlineOffset = "-2px";
+  row.scrollIntoView({block: "center"});
+}
 let allowTimer = 0;
 document.addEventListener("click", async e => {
   const aw = e.target.closest("[data-adminwork]"), aa = e.target.closest("[data-adminact]");

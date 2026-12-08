@@ -448,7 +448,7 @@ class Collector:
     # -- one snapshot
 
     def collect(self):
-        self._work_rec = {}
+        self._work_rec, self._work_seen = {}, {}
         now = time.time()
         ns_items = kube_get("/api/v1/namespaces")["items"]
         # Ended-with-an-error pods are read separately and capped: a machine in trouble can leave thousands of evicted
@@ -578,6 +578,14 @@ class Collector:
             # go under new names; the work's name stays. Cluster services are left out.
             owner0 = (meta.get("ownerReferences") or [{}])[0]
             work = (meta.get("labels") or {}).get("app") or re.sub(r"-[a-z0-9]{8,10}$", "", owner0.get("name") or "") or meta["name"]
+            lab = meta.get("labels") or {}
+            wtype = ("Home base (SSH)" if work == "home-base" else "GPU container (SSH)" if work == "gpu" and gpu
+                     else "Browser workspace" if lab.get("cluster-watch/kind") == "workspace" and not lab.get("cluster-watch/plugin")
+                     else "Plugin: " + lab["cluster-watch/plugin"] if lab.get("cluster-watch/plugin")
+                     else "kubectl shell" if lab.get("cluster-watch/kind") == "shell"
+                     else {"ReplicaSet": "App", "Job": "Job", "StatefulSet": "Stateful app", "DaemonSet": "Daemon"}.get(owner0.get("kind"), "Single pod"))
+            if kind != "platform" and phase in ("Running", "Pending"):
+                self._work_seen["work:%s/%s" % (ns, work)] = (ns, work, bid, kind, wtype, ", ".join(sorted({c["image"] for c in spec.get("containers", [])}))[:300], gpu)
             if kind != "platform" and phase == "Running":
                 w = self._work_rec.setdefault("work:%s/%s" % (ns, work), [0.0, 0.0, 0.0, 0.0, 0])
                 w[0] += cpu; w[1] += mem; w[2] += creq; w[3] += mreq; w[4] += 1
@@ -596,7 +604,7 @@ class Collector:
                 "age": age_seconds(status.get("startTime") or meta.get("creationTimestamp", ""), now),
                 "image": ", ".join(sorted({c["image"] for c in spec.get("containers", [])})),
                 "owner": ("%s/%s" % (owner_ref.get("kind"), owner_ref.get("name"))) if owner_ref else "",
-                "work": work,
+                "work": work, "wtype": wtype,
             })
 
         for q in quotas:
@@ -710,6 +718,7 @@ class Collector:
         rec[CLUSTER_KEY] = (tot["cpu"], tot["mem"], cpu_req, mem_req, sum(b["running"] for b in buckets.values()))
         rec.update({k: tuple(v) for k, v in self._work_rec.items()})
         try:
+            STORE.seen(now, self._work_seen)
             STORE.add(now, rec)
         except sqlite3.Error as e:
             print("history write failed:", e, flush=True)
@@ -776,6 +785,8 @@ class Store:
             PRAGMA journal_mode=WAL;
             CREATE TABLE IF NOT EXISTS minute(bucket TEXT, ts INTEGER, cpu REAL, cpu_max REAL, mem REAL, mem_max REAL,
                 cpu_req REAL, mem_req REAL, pods INTEGER, PRIMARY KEY(bucket, ts)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS works(key TEXT PRIMARY KEY, ns TEXT, name TEXT, bucket TEXT, bkind TEXT, type TEXT, image TEXT,
+                gpu INTEGER DEFAULT 0, first INTEGER, last INTEGER, purpose TEXT DEFAULT '');
             CREATE TABLE IF NOT EXISTS hour(bucket TEXT, ts INTEGER, n INTEGER, cpu REAL, cpu_max REAL, mem REAL, mem_max REAL,
                 cpu_req REAL, mem_req REAL, pods INTEGER, PRIMARY KEY(bucket, ts)) WITHOUT ROWID;
         """)
@@ -817,6 +828,56 @@ class Store:
                 self.last_prune = time.time()
                 db.execute("DELETE FROM minute WHERE ts < ?", (int(time.time()) - MINUTE_RETENTION_DAYS * 86400,))
         db.close()
+
+    # The register of containers: every piece of work that has been on the cluster since recording began, with whose
+    # bucket it is in, what kind of thing it is, and when it was first and last seen. It is what "old containers" reads.
+    PURPOSES = ("project", "test", "learning", "other")
+
+    def seen(self, now, works):
+        """works: key -> (ns, name, bucket, bucket kind, type, image, uses a GPU). Written once a minute."""
+        if not works or now - getattr(self, "last_seen", 0) < 55:
+            return
+        self.last_seen = now
+        db = self._open()
+        with db:
+            db.executemany("INSERT INTO works(key, ns, name, bucket, bkind, type, image, gpu, first, last) VALUES(?,?,?,?,?,?,?,?,?,?) "
+                           "ON CONFLICT(key) DO UPDATE SET bucket=excluded.bucket, bkind=excluded.bkind, type=excluded.type, "
+                           "image=excluded.image, gpu=max(gpu, excluded.gpu), last=excluded.last",
+                           [(k,) + tuple(v[:6]) + (int(bool(v[6])), int(now), int(now)) for k, v in works.items()])
+        db.close()
+
+    def works_of(self, buckets):
+        """Every container these buckets have run, running ones first, then the most recently seen."""
+        buckets, now = sorted(set(buckets)), int(time.time())
+        if not buckets:
+            return []
+        db = self._open()
+        try:
+            marks = ",".join("?" * len(buckets))
+            rows = db.execute("SELECT key, ns, name, bucket, bkind, type, image, gpu, first, last, purpose FROM works WHERE bucket IN (%s) "
+                              "ORDER BY last DESC LIMIT 400" % marks, buckets).fetchall()
+            use = {}
+            for i in range(0, len(rows), 200):
+                keys = [r[0] for r in rows[i:i + 200]]
+                for k, cpu, peak in db.execute("SELECT bucket, SUM(cpu), MAX(cpu_max) FROM hour WHERE bucket IN (%s) GROUP BY bucket" % ",".join("?" * len(keys)), keys):
+                    use[k] = (cpu, peak)
+        finally:
+            db.close()
+        return [{"key": r[0], "ns": r[1], "name": r[2], "bucket": r[3], "bucket_kind": r[4], "type": r[5], "image": r[6], "gpu": bool(r[7]),
+                 "first": r[8], "last": r[9], "purpose": r[10] or "", "active": now - r[9] < 180,
+                 "core_hours": round((use.get(r[0]) or (0, 0))[0] / 60, 2), "peak_cpu": round((use.get(r[0]) or (0, 0))[1] or 0, 2)} for r in rows]
+
+    def set_purpose(self, key, purpose):
+        db = self._open()
+        with db:
+            db.execute("UPDATE works SET purpose=? WHERE key=?", (purpose, key))
+        db.close()
+
+    def work_bucket(self, key):
+        db = self._open()
+        row = db.execute("SELECT bucket FROM works WHERE key=?", (key,)).fetchone()
+        db.close()
+        return row[0] if row else None
 
     def query(self, bucket, rng):
         """Series for one bucket (or the cluster) on a common time grid, plus totals for the period."""
@@ -4432,6 +4493,30 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(200, dict(view, me=me, clusters=clusters, peer=True, peer_name=(entry or {}).get("name", want),
                                             peer_age=int(time.time() - PEERCACHE.get(want)["ts"])))
             self._json(200, dict(own_view(), me=me, clusters=clusters))
+        elif path == "/api/works":   # every container a bucket has run: the ones running now and the old ones
+            bid = urllib.parse.parse_qs(self.path.partition("?")[2]).get("bucket", [""])[0][:120]
+            whole = bid == CLUSTER_KEY and admin   # admins: every bucket's containers at once
+            if not bid or not (admin or bid in mine):
+                return self._json(403, {"error": "Only the owner and admins can open this."})
+            owners = AUTH.bucket_emails()
+            people = sorted(owners.get(bid, ()))
+            with COLLECTOR.lock:
+                bkind = next((b.get("kind") for b in COLLECTOR.adm_obj.get("buckets", []) if b["id"] == bid), "")
+            ids = {bid}
+            if bkind == "user":   # a person's bucket shows everything of theirs: their own space and every project they hold
+                for e in people:
+                    ids |= AUTH.buckets_of(e)
+            if whole:
+                db = STORE._open()
+                ids = {r[0] for r in db.execute("SELECT DISTINCT bucket FROM works")}
+                db.close()
+            rows = STORE.works_of(ids)
+            for r in rows:
+                r["owners"] = sorted(owners.get(r["bucket"], ()))
+            db = STORE._open()
+            since = db.execute("SELECT MIN(first) FROM works").fetchone()[0]
+            db.close()
+            self._json(200, {"bucket": bid, "kind": bkind, "people": people, "works": rows, "since": since, "purposes": list(STORE.PURPOSES)})
         elif path == "/api/inside":   # what is running inside one container, for its owner and for admins
             qs = urllib.parse.parse_qs(self.path.partition("?")[2])
             ns, pod = qs.get("ns", [""])[0], qs.get("pod", [""])[0]
@@ -4939,6 +5024,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(401, {"error": "sign in"})
             err = AUTH.set_name(who, str(body.get("name", "")), ip, need_github=True)
             self._json(400 if err else 200, {"ok": not err, "error": err})
+        elif path == "/api/works/purpose":   # the owner or an admin says what a container is: a project, a test, ...
+            who = self._who()
+            if not who:
+                return self._json(401, {"error": "sign in"})
+            key, purpose = str(body.get("key", ""))[:200], str(body.get("purpose", ""))
+            wb = STORE.work_bucket(key)
+            if not wb or purpose not in STORE.PURPOSES + ("",):
+                return self._json(400, {"error": "bad request"})
+            if who not in ADMIN_EMAILS and who not in AUTH.bucket_emails().get(wb, ()):
+                return self._json(403, {"error": "Only the owner and admins can label this."})
+            STORE.set_purpose(key, purpose)
+            AUTH.log(who, "labelled a container", "%s · %s" % (key[5:], purpose or "no label"), ip)
+            self._json(200, {"ok": True})
         elif path == "/api/me/ssh":   # a new access key: every laptop set up before stops working
             who = self._who()
             if not who:

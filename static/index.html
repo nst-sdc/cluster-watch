@@ -648,12 +648,43 @@ async function loadHistory() {
 }
 
 let openWork = null, insideOpen = {};
+// Everything a bucket has run: the containers running now and the old ones, each with whose it is and what kind of
+// thing it is. A person's bucket covers their own space and every project they hold.
+const PURPOSE = {project: "Project", test: "Test", learning: "Learning", other: "Something else"};
+async function loadWorks() {
+  const id = openBucket, box = $("#dWorks"), b = id && entity(id);
+  if (!box) return;
+  const all = id === "_cluster" && state && state.admin && localView();   // admins: the whole cluster's register
+  if (!all && (!b || !localView() || b.cluster || !["user", "project"].includes(b.kind))) { box.innerHTML = ""; return; }
+  let d;
+  try { const r = await fetch("/api/works?bucket=" + encodeURIComponent(id), {cache: "no-store"}); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
+  if (id !== openBucket || !$("#dWorks")) return;
+  const may = state.admin || (d.people || []).includes((state.me || {}).email);
+  const table = (rows, old) => !rows.length ? `<p class="note" style="margin:6px 0 0">${old ? "Nothing has finished or been removed since recording began." : "Nothing is on the cluster right now."}</p>`
+    : `<div class="tablewrap" style="margin:6px -18px 0"><table><thead><tr><th>Container</th><th>What it is</th><th>Label</th><th>Owner</th><th>${old ? "Last seen" : "On since"}</th><th class="r">CPU used so far</th><th class="r">Peak</th><th>Image</th></tr></thead><tbody>` +
+      rows.map(w => `<tr><td><b>${esc(w.name)}</b><br><span class="dim" style="font-size:12px">${esc(w.ns)}</span><br><button class="link" data-work="${esc(w.key)}" data-wname="${esc(w.name)}">Its graph</button></td>
+        <td>${esc(w.type)}${w.gpu ? ` <span class="chip">GPU</span>` : ""}</td>
+        <td>${may ? `<select data-purpose="${esc(w.key)}" style="padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--ink)"><option value="">not labelled</option>${d.purposes.map(k => `<option value="${k}" ${w.purpose === k ? "selected" : ""}>${PURPOSE[k] || k}</option>`).join("")}</select>` : esc(PURPOSE[w.purpose] || "not labelled")}</td>
+        <td style="white-space:normal">${w.owners.length ? w.owners.map(esc).join(", ") : w.bucket_kind === "user" ? `${esc(w.bucket)} <span class="dim">(no e-mail on record yet)</span>` : `<span class="warn">no owner on record</span>`}<br><span class="dim" style="font-size:12px">bucket ${esc(w.bucket)}</span></td>
+        <td class="dim">${esc(stamp(old ? w.last : w.first, true))}${old ? `<br><span style="font-size:12px">first seen ${esc(stamp(w.first, true))}</span>` : ""}</td>
+        <td class="r"><b>${cores(w.core_hours)}</b> <span class="dim">core-hours</span></td><td class="r dim">${cores(w.peak_cpu)}</td><td class="wraps">${esc(w.image)}</td></tr>`).join("") + `</tbody></table></div>`;
+  const act = d.works.filter(w => w.active), old = d.works.filter(w => !w.active);
+  setHTML(box, `<div class="chartbox"><h3>Active containers <span>${act.length}</span></h3>${all ? `<p class="sub" style="margin:4px 0 0">Every container on the cluster, in every user's and project's bucket.</p>` : d.kind === "user" ? `<p class="sub" style="margin:4px 0 0">Everything of ${esc((d.people || []).join(", ") || "this person")}: their own space and every project they hold.</p>` : ""}</div>${table(act, false)}
+    <div class="chartbox" style="margin-top:18px"><h3>Old containers <span>${old.length}</span></h3><p class="sub" style="margin:4px 0 0">Stopped, finished or removed. Kept on record since ${d.since ? esc(stamp(d.since, true)) : "now"}; nothing from before then was stored.</p></div>${table(old, true)}`);
+}
+document.addEventListener("change", async e => {
+  const sel = e.target.closest("[data-purpose]");
+  if (!sel) return;
+  const r = await post("/api/works/purpose", {key: sel.dataset.purpose, purpose: sel.value});
+  if (!r.ok) alert((await r.json().catch(() => ({}))).error || "That did not work.");
+});
 // Graphs per piece of work and the inside view are answered by this dashboard, so only for this cluster's own tab.
 const localView = () => { const me = ((state && state.clusters) || []).find(c => c.self); return !me || !state.cluster_id || state.cluster_id === me.id; };
 function openDialog(id, title, sinceText) {
   openBucket = id; histFirst = true; openWork = null; insideOpen = {};
   $("#dTitle").textContent = title;
-  $("#dBody").innerHTML = histShell(sinceText) + `<div id="dLive"></div>`;
+  $("#dBody").innerHTML = histShell(sinceText) + `<div id="dLive"></div><div id="dWorks"></div>`;
+  loadWorks();
   const e = entity(id);
   if (e && e.kind === "node") {
     const n = e.spec, g = e.gpuInfo;
@@ -699,7 +730,7 @@ function renderLive() {
     <th class="r">Memory</th><th class="r">Reserved</th><th class="r">Limit</th><th class="r">GPU</th><th class="r">Restarts</th><th class="r">Age</th><th>Node</th><th>Image</th></tr></thead><tbody>` +
     b.pods.map(p => { const ik = p.ns + "|" + p.name, io = insideOpen[ik], here = localView() && !b.cluster && p.work && b.kind !== "node"; return `<tr><td><b>${esc(p.name)}</b><br><span style="color:var(--muted);font-size:12px">${esc(p.ns)}${p.owner ? " · " + esc(p.owner) : ""}</span>${here ? `<br><button class="link" data-work="${esc("work:" + p.ns + "/" + p.work)}" data-wname="${esc(p.work)}">Its graph</button>${p.phase === "Running" ? ` · <button class="link" data-inside="${esc(ik)}">${io ? "Hide what is running inside" : "What is running inside"}</button>` : ""}` : ""}</td>
       <td>${p.bucket ? `<button class="link" data-id="${esc(p.bucket)}">${esc(p.bucket)}</button>` : esc(p.ns)}<br><span style="color:var(--muted);font-size:12px">${esc(p.bucket_kind || "")}${(state.emails && state.emails[p.bucket] && state.emails[p.bucket][0]) ? " · " + esc(state.emails[p.bucket][0]) : ""}</span></td>
-      <td class="dim">${(p.owner || "").split("/")[0] || "Pod"}</td>
+      <td class="dim">${esc(p.wtype || (p.owner || "").split("/")[0] || "Pod")}</td>
       <td class="${p.phase === "Running" ? "dim" : p.phase === "Pending" ? "warn" : "bad"}">${esc(p.phase)}</td>
       <td class="r ${p.cpu_lim && p.cpu >= p.cpu_lim * .95 ? "bad" : ""}"><b>${cores(p.cpu)}</b></td><td class="r dim">${p.cpu_req ? cores(p.cpu_req) : "—"}</td><td class="r dim">${p.cpu_lim ? cores(p.cpu_lim) : "none"}</td>
       <td class="r"><b>${mem(p.mem)}</b></td><td class="r dim">${p.mem_req ? mem(p.mem_req) : "—"}</td><td class="r dim">${p.mem_lim ? mem(p.mem_lim) : "none"}</td>

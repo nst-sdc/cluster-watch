@@ -221,12 +221,40 @@ input[type=password]{width:100%;padding:9px 11px;border-radius:8px;border:1px so
 <script>
 "use strict";
 const $ = (s, r = document) => r.querySelector(s);
-// Rebuild an element's HTML without losing the scroll position of its scrollable tables (live updates).
-function setHTML(el, html) {
-  if (!el) return;
+// Live updates must never take away what the person is doing. Every part of the page that refreshes by itself goes
+// through setHTML, which (1) leaves the element alone when nothing in it changed, (2) on an automatic update waits
+// while the person is pressing, typing or selecting text inside it (the next update tries again), and (3) keeps the
+// scroll position of its scrollable tables. Returns true when the element was rebuilt.
+let polling = false, pressed = null, pressedAt = 0;
+document.addEventListener("pointerdown", e => { pressed = e.target; pressedAt = Date.now(); }, true);
+for (const ev of ["pointerup", "pointercancel"]) document.addEventListener(ev, () => setTimeout(() => { pressed = null; }, 0), true);
+function inUse(el) {
+  if (pressed && Date.now() - pressedAt < 15000 && el.contains(pressed)) return true;
+  const a = document.activeElement;
+  if (a && el.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) return true;
+  const sel = window.getSelection ? window.getSelection() : null;
+  return !!(sel && !sel.isCollapsed && sel.anchorNode && el.contains(sel.anchorNode));
+}
+function setHTML(el, html, soft) {
+  if (!el) return false;
+  if (el._html === html) return false;
+  if ((soft || polling) && el._html !== undefined && inUse(el)) return false;
   const saved = [...el.querySelectorAll(".tablewrap")].map(t => [t.scrollLeft, t.scrollTop]);
-  el.innerHTML = html;
+  el.innerHTML = html; el._html = html;
   el.querySelectorAll(".tablewrap").forEach((t, i) => { if (saved[i]) { t.scrollLeft = saved[i][0]; t.scrollTop = saved[i][1]; } });
+  return true;
+}
+// What is typed into the forms of a box, and which of its folded sections are open, carried across a rebuild.
+function keepState(box, skip) {
+  const out = n => skip && n.closest(skip);
+  const forms = [...box.querySelectorAll("form[id]")].filter(f => !out(f)).map(f => [f.id, [...f.elements].filter(x => x.name && !/^(submit|button)$/.test(x.type))
+    .map(x => [x.name, x.type === "checkbox" ? x.checked : x.value, x.type === "checkbox" ? x.defaultChecked : x.tagName === "SELECT" ? null : x.defaultValue])]);
+  const folds = [...box.querySelectorAll("details[id]")].filter(d => !out(d)).map(d => [d.id, d.open]);
+  return () => {
+    for (const [id, vals] of forms) { const f = document.getElementById(id); if (!f) continue;
+      for (const [name, v, def] of vals) { const x = f.elements[name]; if (!x || v === def) continue; if (x.type === "checkbox") x.checked = v; else x.value = v; } }
+    for (const [id, open] of folds) { const d = document.getElementById(id); if (d) d.open = open; }
+  };
 }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const cores = v => v >= 100 ? v.toFixed(0) : v >= 10 ? v.toFixed(1) : v.toFixed(2);
@@ -300,7 +328,7 @@ function renderTools(s) {
   document.querySelectorAll(".seg button[data-view]").forEach(btn => {
     const k = btn.dataset.view;
     btn.setAttribute("aria-pressed", String(k === view));
-    btn.innerHTML = `${k === "all" ? (s.admin ? "Buckets" : "My work") : k === "user" ? "Users" : k === "node" ? "Nodes" : "Projects"}<span class="n">${n(k)}</span>`;
+    setHTML(btn, `${k === "all" ? (s.admin ? "Buckets" : "My work") : k === "user" ? "Users" : k === "node" ? "Nodes" : "Projects"}<span class="n">${n(k)}</span>`);
   });
   $("#q").placeholder = view === "node" ? (s.admin ? "Search nodes, or pods running on them" : "Search nodes") : s.admin ? "Search buckets, namespaces, pods, images" : "Search buckets";
 }
@@ -350,12 +378,12 @@ function skeleton() {
   <div class="empties" id="empties"></div>
   <div id="adminBottom"></div>
   <div id="peopleBox"></div>`;
-  built = true;
+  built = true; mineAt = peopleAt = 0;  // the member and admin boxes were just emptied: fill them now, not in 30 seconds
 }
 
 function stack(el, parts, total) {
-  el.innerHTML = parts.filter(p => p.v > 0).map(p =>
-    `<i class="${p.cls || ""}" style="flex:0 0 ${(p.v / total * 100).toFixed(3)}%;${p.color ? "background:" + p.color : ""}" title="${esc(p.name)}: ${esc(p.text)}"></i>`).join("");
+  setHTML(el, parts.filter(p => p.v > 0).map(p =>
+    `<i class="${p.cls || ""}" style="flex:0 0 ${(p.v / total * 100).toFixed(3)}%;${p.color ? "background:" + p.color : ""}" title="${esc(p.name)}: ${esc(p.text)}"></i>`).join(""));
 }
 
 function renderOverview(s) {
@@ -385,23 +413,23 @@ function renderOverview(s) {
     $("small", el).textContent = tail;
     glide(el, v, fmt);
   }
-  $("#cpuLegend").innerHTML = cpuParts.filter(p => p.v > 0.005).map(p =>
+  setHTML($("#cpuLegend"), cpuParts.filter(p => p.v > 0.005).map(p =>
     `<span><i class="sw ${p.cls || ""}" style="background:${p.color || "var(--system)"}"></i>${esc(p.name)} <b class="num">${cores(p.v)}</b></span>`).join("") +
-    `<span><i class="sw" style="background:var(--sunken);border:1px solid var(--line)"></i>Free <b class="num">${cores(Math.max(0, c.cpu_cap - c.cpu))}</b></span>`;
+    `<span><i class="sw" style="background:var(--sunken);border:1px solid var(--line)"></i>Free <b class="num">${cores(Math.max(0, c.cpu_cap - c.cpu))}</b></span>`);
   const ratio = c.pods_cpu > 0 ? c.cpu_req / c.pods_cpu : 0;
-  $("#note").innerHTML = `<strong>${cores(c.cpu_req)} cores are reserved</strong> by running workloads, and <strong>${cores(c.pods_cpu)}</strong> are being used by them` +
+  setHTML($("#note"), `<strong>${cores(c.cpu_req)} cores are reserved</strong> by running workloads, and <strong>${cores(c.pods_cpu)}</strong> are being used by them` +
     (ratio >= 1.5 ? ` — ${ratio.toFixed(1)}× more is held than worked.` : ".") +
-    ` Memory: ${mem(c.mem_req)} reserved, ${mem(c.pods_mem)} used.`;
+    ` Memory: ${mem(c.mem_req)} reserved, ${mem(c.pods_mem)} used.`);
   const waitingBits = [c.blocked ? `${c.blocked} app${c.blocked === 1 ? "" : "s"} waiting for space` : "", c.queued ? `${c.queued} ${c.queued === 1 ? "person" : "people"} in the queue for a namespace` : ""].filter(Boolean);
   let fullBox = $("#fullBox");
   if (!fullBox) { fullBox = document.createElement("div"); fullBox.id = "fullBox"; $("#banner").before(fullBox); }
-  fullBox.innerHTML = c.pressure ? `<div class="banner" style="border-left-color:var(--danger)"><b>The cluster is full right now.</b> ${esc(waitingBits.join(" and "))}. New work starts automatically as space frees up, in the order it was asked for. To make room, work that nobody has used for ${s.busy_hours} hours is being stopped (its owner is warned first, and the data is kept).</div>` : "";
+  setHTML(fullBox, c.pressure ? `<div class="banner" style="border-left-color:var(--danger)"><b>The cluster is full right now.</b> ${esc(waitingBits.join(" and "))}. New work starts automatically as space frees up, in the order it was asked for. To make room, work that nobody has used for ${s.busy_hours} hours is being stopped (its owner is warned first, and the data is kept).</div>` : "");
   const down = c.nodes - c.nodes_ready;
-  $("#tiles").innerHTML =
+  setHTML($("#tiles"),
     `<div class="tile"><h4>Nodes</h4><div class="v num">${c.nodes_ready} of ${c.nodes} ready</div><div class="s" ${down ? 'style="color:var(--danger)"' : ""}>${down ? down + " not responding" : "all healthy"}</div></div>` +
     `<div class="tile"><h4>Waiting for space</h4><div class="v num">${c.blocked + c.queued ? (c.blocked + c.queued) : "Nobody"}</div><div class="s" ${c.pressure ? 'style="color:var(--danger)"' : ""}>${c.pressure ? esc(waitingBits.join(", ")) : c.full ? "nearly full: the next request may wait" : "there is room"}</div></div>` +
     c.gpus.map(g => `<div class="tile"><h4>GPU · ${esc(g.node)}</h4><div class="v num">${g.util.toFixed(0)}% busy</div>
-      <div class="s num">${mem(g.mem_used)} of ${mem(g.mem_total)} VRAM · ${g.temp.toFixed(0)}°C${g.outside ? ` · <b style="color:var(--warn,#b45309)">in use outside the dashboard</b>` : ""}</div><div class="bar"><i style="width:${pct(g.mem_used, g.mem_total)}%"></i></div></div>`).join("");
+      <div class="s num">${mem(g.mem_used)} of ${mem(g.mem_total)} VRAM · ${g.temp.toFixed(0)}°C${g.outside ? ` · <b style="color:var(--warn,#b45309)">in use outside the dashboard</b>` : ""}</div><div class="bar"><i style="width:${pct(g.mem_used, g.mem_total)}%"></i></div></div>`).join(""));
 }
 
 function vesselSVG() {
@@ -511,11 +539,11 @@ function renderBuckets(s) {
   else $("#activeSub").textContent = `${active.length} ${what} with something running, biggest CPU user first. The level shows live CPU against what each is allowed.`;
   $("#emptyHead").hidden = $("#empties").hidden = nodeView || !s.admin;
   $("#emptySub").textContent = empty.length ? `${empty.length} with nothing running right now` : "none";
-  $("#empties").innerHTML = empty.map(b => canOpen(b) ? `<button class="e" data-id="${esc(b.id)}">${esc(b.name)}</button>` : `<span class="e">${esc(b.name)}</span>`).join("");
+  setHTML($("#empties"), empty.map(b => canOpen(b) ? `<button class="e" data-id="${esc(b.id)}">${esc(b.name)}</button>` : `<span class="e">${esc(b.name)}</span>`).join(""));
 }
 
 function renderAdmin(s) {
-  if (!s.admin) { $("#adminTop").innerHTML = $("#adminBottom").innerHTML = ""; return; }
+  if (!s.admin) { setHTML($("#adminTop"), ""); setHTML($("#adminBottom"), ""); return; }
   const w = span(s.window);
   setHTML($("#adminTop"), `<div class="section-head"><h2>Could be given to someone else</h2>
     <p>Reserved but never touched in the last ${w} (history starts when this dashboard starts).</p></div>
@@ -718,7 +746,7 @@ function showBucket(id) {
 function renderLive() {
   const el = $("#dLive"), b = openBucket && entity(openBucket);
   if (!el || !b) return;
-  if (!b.pods) { el.innerHTML = ""; return; }
+  if (!b.pods) { setHTML(el, ""); return; }
   const ownerMail = state && state.admin && b.kind !== "node" && !b.cluster ? ((state.emails || {})[b.id] || [])[0] : "";
   setHTML(el, `<div class="chartbox"><h3>Right now</h3>${ownerMail ? `<p style="margin-top:8px"><button class="btn" data-adminwork="${esc(ownerMail)}">Run or stop this person's work</button> <span class="dim" style="font-size:13px">${esc(ownerMail)}</span></p>` : ""}</div><div class="facts">` +
     fact("CPU now", cores(b.cpu) + " cores", `reserved ${cores(b.cpu_req)}`) +
@@ -756,7 +784,7 @@ function render(s) {
       <p style="margin-top:14px"><button class="btn" onclick="currentCluster='';poll()">Back</button></p></div>`;
     $("#live").hidden = true; return;
   }
-  if (!s.ready) { state = null; return; }
+  if (!s.ready) { if (!built) state = null; return; }  // keep what is on screen; the header says how old it is
   if (s.needs_name) return nameScreen(s);
   const key = x => x ? x.me.email + "|" + x.admin + "|" + x.me.buckets.join(",") : "";
   if (key(state) !== key(s)) { cards.forEach(el => el.remove()); cards.clear(); }
@@ -769,10 +797,10 @@ function render(s) {
   $("#role").classList.toggle("admin", s.admin);
   $("#who").textContent = s.me.name ? `${s.me.name} · ${s.me.email}` : s.me.email;
   $("#who").hidden = $("#role").hidden = $("#authBtn").hidden = $("#live").hidden = false;
-  const ghNote = s.me.github_on && !$("#ghWait") ? `<div class="banner" style="border-left-color:var(--line)">${githubBox(s.me)}</div>` : null;
+  const ghNote = $("#ghWait") ? null : s.me.github_on && !s.me.github ? `<div class="banner" style="border-left-color:var(--line)">${githubBox(s.me)}</div>` : "";
   if (ghNote !== null && !$("#ghHold")) { const hold = document.createElement("div"); hold.id = "ghHold"; $("#banner").after(hold); }
-  if (ghNote !== null && $("#ghHold")) $("#ghHold").innerHTML = ghNote.replace('style="border-top:1px solid var(--line);padding-top:12px"', "");
-  $("#banner").innerHTML = !s.admin && !s.me.buckets.length && !hasAccount ? `<div class="banner"><b>Your address is not linked to a namespace yet.</b> You can see how busy the cluster and its nodes are. If you already had a namespace before this page existed, ask an admin to link ${esc(s.me.email)} to it.</div>` : "";
+  if (ghNote !== null && $("#ghHold")) setHTML($("#ghHold"), ghNote.replace('style="border-top:1px solid var(--line);padding-top:12px"', ""));
+  setHTML($("#banner"), !s.admin && !s.me.buckets.length && !hasAccount ? `<div class="banner"><b>Your address is not linked to a namespace yet.</b> You can see how busy the cluster and its nodes are. If you already had a namespace before this page existed, ask an admin to link ${esc(s.me.email)} to it.</div>` : "");
   if (!s.admin && (view === "user" || view === "project")) view = "all";
   // a cluster that has stopped answering: keep showing its last readings, and say since when and why
   const lost = (s.clusters || []).filter(c => !c.self && c.ok === false && c.has_data && (s.all || c.id === s.cluster_id || (s.peer && c.id === currentCluster)));
@@ -789,7 +817,7 @@ async function poll() {
   try {
     const r = await fetch("/api/state" + (currentCluster ? "?cluster=" + encodeURIComponent(currentCluster) : ""), {cache: "no-store"});
     if (r.status === 401) return signInScreen(await r.json());
-    if (r.ok) { render(await r.json()); lastFetch = Date.now(); offline(0); }
+    if (r.ok) { const s = await r.json(); polling = true; try { render(s); } finally { polling = false; } lastFetch = Date.now(); offline(0); }
     else offline(r.status);
   } catch (e) { offline(-1); /* keep showing the last snapshot; the header says how old it is */ }
 }
@@ -868,10 +896,10 @@ function signInScreen(info) {
   $("#who").hidden = $("#role").hidden = $("#authBtn").hidden = $("#live").hidden = true;
   if ($("#signin")) return;  // already showing; do not wipe what is being typed
   const doms = (info.domains || []).map(d => "@" + d).join(" or ");
-  const mailForm = (label) => `<label>${label}<input type="email" id="siEmail" autocomplete="email" required ${ghPending ? "autofocus" : ""}></label>
+  const mailForm = (label) => `<label>${label}<input type="email" id="siEmail" autocomplete="email" required autofocus></label>
     <div class="err" id="siErr"></div>
     <div class="rowb"><span></span><button class="btn primary">Send code</button></div>`;
-  // GitHub comes first. The institute e-mail is asked for once, when we do not know this GitHub account yet.
+  // The institute e-mail comes first. GitHub is a second way in for people who connected it earlier.
   $("#app").innerHTML = ghPending ? `<form class="panel signin" id="signin">
       <h2>${ghPending.stale ? "Confirm your e-mail again" : "One more step, only this once"}</h2>
       <p>You are signed in to GitHub as <b style="color:var(--ink)">@${esc(ghPending.login)}</b>. ${ghPending.stale
@@ -881,12 +909,11 @@ function signInScreen(info) {
       ${mailForm("Institute e-mail address")}</form>`
     : info.github ? `<form class="panel signin" id="signin">
       <h2>Sign in</h2>
-      <p>New or returning, start with GitHub. One sign-up works for both clusters.</p>
-      <a class="btn primary" href="/api/login/github" style="display:block;text-align:center;text-decoration:none;margin-top:14px">Continue with GitHub</a>
-      <div class="err" id="ghSignErr" style="margin-top:8px">${esc(ghSignError)}</div>
-      <details style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px"><summary style="cursor:pointer;font-size:14px">GitHub not working? Sign in with your e-mail instead</summary>
-        <p style="font-size:13px;margin:8px 0">We send a 6-digit code to your institute address${doms ? ` (${esc(doms)})` : ""}.</p>
-        ${mailForm("E-mail address")}</details></form>`
+      <p>Use your institute e-mail${doms ? ` (${esc(doms)})` : ""}. We send a 6-digit code to it: no password. One sign-up works for both clusters.</p>
+      ${mailForm("E-mail address")}
+      <div style="margin-top:16px;border-top:1px solid var(--line);padding-top:12px;font-size:13.5px;color:var(--muted)">
+        Connected GitHub here before? <a href="/api/login/github" style="color:var(--ink);font-weight:600">Sign in with GitHub</a> instead, with no code.
+        <div class="err" id="ghSignErr" style="margin-top:6px">${esc(ghSignError)}</div></div></form>`
     : `<form class="panel signin" id="signin">
       <h2>Sign in</h2>
       <p>Use your institution e-mail${doms ? ` (${esc(doms)})` : ""}. We send a 6-digit code to it — no password.</p>
@@ -903,9 +930,9 @@ function signInScreen(info) {
 /* ---------- people who used the cluster before: attach their existing work via GitHub, once ---------- */
 function githubBox(me) {
   if (!me.github_on) return "";
-  if (me.github) return `<p style="font-size:13px;color:var(--muted)">GitHub account <b style="color:var(--ink)">@${esc(me.github)}</b> is connected: next time, press <b>Sign in with GitHub</b> — no code needed.${me.buckets.length ? " You own " + me.buckets.map(esc).join(", ") + "." : ""}</p>`;
+  if (me.github) return `<p style="font-size:13px;color:var(--muted)">GitHub account <b style="color:var(--ink)">@${esc(me.github)}</b> is connected: you can also sign in with it, with no code.${me.buckets.length ? " You own " + me.buckets.map(esc).join(", ") + "." : ""}</p>`;
   return `<div id="ghBox" style="border-top:1px solid var(--line);padding-top:12px">
-    <p style="font-size:14px"><b style="color:var(--ink)">Skip the code next time.</b> Connect your GitHub account once, and from then on you sign in with one click on <b>Sign in with GitHub</b>. If you used the cluster before, your earlier work is attached to this e-mail at the same time.</p>
+    <p style="font-size:14px"><b style="color:var(--ink)">Used the cluster before this page?</b> Connect your GitHub account once and your earlier work is attached to this e-mail. After that you can also sign in with GitHub, with no code.</p>
     <p style="margin-top:8px"><button type="button" class="btn" id="ghStart">Connect GitHub</button> <span class="err" id="ghErr"></span></p></div>`;
 }
 let ghTimer = null;
@@ -921,7 +948,7 @@ let ghTimer = null;
     const r = await post("/api/login/github/finish", {code, state: st}), d = await r.json().catch(() => ({}));
     if (r.ok && d.need_email) { ghPending = d; if ($("#signin")) $("#signin").remove(); return poll(); }
     if (r.ok) return location.reload();
-    ghSignError = d.error || "GitHub sign-in did not work. Try again, or use your e-mail below.";
+    ghSignError = d.error || "GitHub sign-in did not work. Try again, or use your e-mail above.";
     if ($("#ghSignErr")) $("#ghSignErr").textContent = ghSignError;
     return;
   }
@@ -1007,14 +1034,14 @@ const reqLine = r => `${cores(r.cpu)} cores, ${r.mem_gi} GiB${r.gpu ? ", " + (gp
 async function renderMine(force) {
   const box = $("#mine");
   if (!box || !state) return;
-  if (!force && (Date.now() - mineAt < 30000 || box.contains(document.activeElement) || box.querySelector("#runForm.dirty"))) return;
+  if (!force && Date.now() - mineAt < 30000) return;
   mineAt = Date.now();
   let d;
   try { const r = await fetch("/api/me", {cache: "no-store"}); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
   const a = d.account; gpuUnit = d.gpu_unit_mib || 0;
   hasAccount = !!a;
-  if (!a) { box.innerHTML = ""; return; }
-  const open = $("#askBox") && $("#askBox").open, q = d.quota, plan = d.mode !== "live";
+  if (!a) { setHTML(box, ""); return; }
+  const q = d.quota, plan = d.mode !== "live";
   let head;
   if (a.status === "waiting") head = `<h2>You are in the queue</h2>
     <p class="sub"><b style="color:var(--ink)">Why:</b> the cluster is full right now, so your namespace <b>${esc(a.namespace)}</b> could not be created yet.</p>
@@ -1026,9 +1053,9 @@ async function renderMine(force) {
       fact("CPU", cores(q.cpu) + " cores", `can burst to ${cores(q.cpu_lim)}`) + fact("Memory", q.mem_gi + " GiB", `can burst to ${q.mem_lim_gi} GiB`) +
       fact("GPU", q.gpu ? (gpuUnit ? q.gpu * gpuUnit / 1000 + " GB" : q.gpu) : "None", q.gpu ? (gpuUnit ? "of one card's memory" : "shared GPU slices") : "ask below if you need one") + fact("Storage", q.storage_gi + " GiB", `${q.pods} pods at most`) + `</div>
     <div class="acts">${!plan && d.kubeconfig ? `<a class="btn" href="/api/me/kubeconfig" download>Download access file</a>` : ""}${a.stopped ? `<button class="btn primary" id="wakeBtn">Start again</button>` : ""}</div>`;
-  box.innerHTML = `<section class="panel minebox">${head}
+  const html = `<section class="panel minebox">${head}
     ${a.status === "active" && !plan ? `<div id="workBox"></div>` : ""}
-    ${a.status === "active" ? `<details id="askBox" ${open ? "open" : ""}><summary>Need more than the minimum?</summary>
+    ${a.status === "active" ? `<details id="askBox"><summary>Need more than the minimum?</summary>
       <p class="sub" style="margin:8px 0 0">More cores, memory or a GPU are given for a fixed number of days after an admin approves, then drop back to the minimum.</p>
       <form class="askform" id="askForm">
         <span id="askCluster" class="wide" style="display:contents"></span>
@@ -1042,7 +1069,7 @@ async function renderMine(force) {
         <label class="chk wide"><input type="checkbox" name="keep_running"> Long-running work: do not stop it for being idle</label>
         <div class="wide" style="display:flex;gap:10px;align-items:center"><button class="btn primary">Send request</button><span class="err" id="askErr"></span></div>
       </form></details>` : ""}
-    ${d.mode === "live" && a && a.status === "active" ? `<details class="ask"><summary>Had a project on the cluster before this page existed?</summary>
+    ${d.mode === "live" && a && a.status === "active" ? `<details class="ask" id="claimBox"><summary>Had a project on the cluster before this page existed?</summary>
       <form class="askform" id="claimForm">
         <p class="sub wide" style="margin:0">If it ran under your own name, <b>Connect GitHub</b> above brings it back by itself. If it sits in a namespace with no owner on record, ask for it here: an admin checks and hands it to you, and it then appears under Your work with logs, terminal, stop and start.</p>
         <label>Namespace name<input name="namespace" required pattern="[a-z0-9]([a-z0-9\\-]{0,61}[a-z0-9])?" placeholder="exactly as in Rancher or kubectl" ${INP}></label>
@@ -1057,11 +1084,22 @@ async function renderMine(force) {
       d.requests.map(r => `<tr><td>${esc(reqLine(r))}${r.urgent ? " · urgent" : ""}</td><td><span class="st ${esc(r.status)}">${esc(r.status)}</span></td>
         <td class="dim">${esc(stamp(r.created, true))}</td><td class="dim">${r.status === "approved" ? esc(stamp(r.expires, true)) : "—"}</td></tr>`).join("") + `</tbody></table></div>` : ""}
   </section>`;
-  if ($("#workBox")) renderWork();
+  // Nothing about the account changed: leave the box exactly as it is. The work list inside keeps itself fresh.
+  if (box._html === html) { if (force) refreshWork(); return; }
+  if (!force && inUse(box)) { mineAt = Date.now() - 25000; return; }  // they are typing or pressing here: try again in 5 seconds
+  // Something did change (a request was answered, the allowance moved). Rebuild, but carry over what is typed in the
+  // forms, which sections are open, and the whole work area as it stands, so nothing jumps or empties.
+  const restore = keepState(box, "#workBox"), oldWork = $("#workBox");
+  box.innerHTML = html; box._html = html;
+  const slot = $("#workBox");
+  if (slot && oldWork && oldWork.firstChild) { slot.replaceWith(oldWork); drawAskCluster(); refreshWork(); }
+  else if (slot) renderWork();
+  restore();
   if ($("#claimForm")) $("#claimForm").onsubmit = async e => {
     e.preventDefault();
     const f = new FormData(e.target), r = await post("/api/me/claim", {namespace: f.get("namespace"), reason: f.get("reason"), admin: f.get("admin") || ""});
     if (!r.ok) { $("#claimErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send it."; return; }
+    e.target.reset();
     renderMine(true);
   };
   if ($("#wakeBtn")) $("#wakeBtn").onclick = async () => { const r = await post("/api/me/wake", {}); if (!r.ok) alert((await r.json().catch(() => ({}))).error || "Could not start it again."); renderMine(true); };
@@ -1073,7 +1111,7 @@ async function renderMine(force) {
     const r = await post("/api/me/request", body);
     if (!r.ok) { $("#askErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send."; return; }
     alert(`Sent to ${sentTo} by e-mail. You will get a mail when it is answered, and it shows under Your requests meanwhile.`);
-    $("#askBox").open = false;
+    e.target.reset(); $("#askBox").open = false;
     renderMine(true);
   };
 }
@@ -1081,7 +1119,7 @@ async function renderMine(force) {
 /* ---------- members: run things from the browser, on this cluster or the other one ---------- */
 const INP = `style="padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;width:100%"`;
 // One entry per cluster that hands out compute: its /api/me/work answer plus {id, name, self}. This cluster is first.
-let workAll = [], runOn = "", peerSeen = new Set(), peerDown = [];
+let workAll = [], runOn = "", peerSeen = new Set(), peerDown = [], lastWork = {};
 const podOf = (d, name, space) => { const mine = d.pods.filter(p => p.app === name && (p.space || "") === (space || "")); return mine.find(p => p.phase === "Running") || mine[0]; };
 async function fetchWork() {
   const cl = state && state.clusters && state.clusters.length ? state.clusters : [{id: "", name: "", self: true}];
@@ -1092,6 +1130,10 @@ async function fetchWork() {
     } catch (e) { return {id: c.id, name: c.name, self: !!c.self, down: true}; }
   }));
   if (!got.length || !got[0].self || got[0].down) return false;
+  got.forEach((w, i) => {
+    if (!w.down) lastWork[w.id] = [w, Date.now()];
+    else if (lastWork[w.id] && Date.now() - lastWork[w.id][1] < 120000) got[i] = lastWork[w.id][0];
+  });
   got.forEach(w => { if (!w.self && w.provision === "live") peerSeen.add(w.id); });
   peerDown = got.filter(w => w.down && peerSeen.has(w.id)).map(w => w.name);
   workAll = got.filter(w => w.self || (!w.down && w.provision === "live"));
@@ -1142,19 +1184,24 @@ function workTable() {
     (multi ? `<p class="note">You have a namespace on each cluster. CPU and GPU are separate allowances, and each is for one cluster at a time: ordinary work on one cluster does not stop you using a GPU on the other, but two lots of ordinary work, or two lots of GPU work, on different clusters are refused. If a cluster is full you may wait on both; whichever starts first runs and the other is paused.</p>` : "") +
     peerDown.map(n => `<p class="note">${esc(n)} is not answering right now, so your work there is not shown.</p>`).join("");
 }
-async function refreshWork() {
-  if (!$("#workList") || document.hidden) return;
-  const n = workAll.length;
+// What the start form depends on. It is redrawn only when this changes, and never while it holds something typed.
+const workShape = () => JSON.stringify(workAll.map(w => [w.id, w.gpu, w.gpu_unit_mib, w.domain, w.folder_gi, w.job_hours, (w.plugins || []).map(p => p.id)]));
+let formShape = "";
+async function refreshWork(soft) {
+  if (!$("#workList") || (soft && document.hidden)) return;
   if (!await fetchWork() || !$("#workList")) return;
-  setHTML($("#workList"), workTable());
-  if (workAll.length !== n && !$("#runForm.dirty")) drawRunForm();
+  setHTML($("#workList"), workTable(), soft);
+  drawHomeBar(soft);
+  drawAskCluster();
+  if (workShape() !== formShape && !$("#runForm.dirty") && !(soft && $("#runForm") && inUse($("#runForm")))) drawRunForm();
 }
-setInterval(refreshWork, 8000);
+setInterval(() => refreshWork(true), 8000);
 function drawRunForm() {
   const host = $("#runFormBox");
   if (!host || !workAll.length) return;
   const d = workAll.find(w => w.id === runOn) || workAll[0], multi = workAll.length > 1;
   const starts = (d.plugins || []).filter(p => p.type === "start");   // what this cluster's plugins add to the list
+  formShape = workShape();
   host.innerHTML = `<form class="askform" id="runForm">
       ${multi ? `<label class="wide">Run it on<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.id)}" ${w === d ? "selected" : ""}>${esc(w.name)}${w.self ? " (this cluster)" : ""}</option>`).join("")}</select></label>` : ""}
       <label class="wide">What do you want to start?<select name="kind" ${INP}>
@@ -1232,19 +1279,28 @@ async function renderWork() {
   const box = $("#workBox");
   if (!box) return;
   if (!await fetchWork() || !$("#workBox")) return;
-  box.innerHTML = `<details open style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px"><summary>Your work</summary>
+  box.innerHTML = `<details id="workFold" ${workOpen ? "open" : ""} style="margin-top:16px;border-top:1px solid var(--line);padding-top:14px"><summary>Your work</summary>
     <div id="homeBar" style="margin:10px 0 4px"></div>
-    <div id="workList">${workTable()}</div><div id="runFormBox"></div></details>`;
+    <div id="workList"></div><div id="runFormBox"></div></details>`;
+  $("#workFold").addEventListener("toggle", e => { workOpen = e.target.open; });
+  setHTML($("#workList"), workTable());
   drawRunForm();
   drawHomeBar();
-  // asking for more: say which cluster, when there is a choice
+  drawAskCluster();
+}
+let workOpen = true;
+// asking for more: say which cluster, when there is a choice
+function drawAskCluster() {
   const slot = $("#askCluster");
-  if (slot) slot.innerHTML = workAll.length > 1 ? `<label class="wide">On which cluster?<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.self ? "" : w.id)}">${esc(w.name)}</option>`).join("")}</select></label>` : "";
+  if (!slot) return;
+  const was = slot.querySelector("select") ? slot.querySelector("select").value : null;
+  if (setHTML(slot, workAll.length > 1 ? `<label class="wide">On which cluster?<select name="cluster" ${INP}>${workAll.map(w => `<option value="${esc(w.self ? "" : w.id)}">${esc(w.name)}</option>`).join("")}</select></label>` : "", true)
+      && was !== null && slot.querySelector("select")) slot.querySelector("select").value = was;
 }
 
 /* Ways in that belong to the person, not to one container: the button starts their home base if it is not running
    (a small container of their own with their saved folder), then opens the plugin on it. */
-function drawHomeBar() {
+function drawHomeBar(soft) {
   const bar = $("#homeBar");
   if (!bar) return;
   const btns = workAll.flatMap(d => (d.plugins || []).filter(p => p.type === "connect" && p.home).map(p =>
@@ -1257,7 +1313,7 @@ function drawHomeBar() {
     return `<div class="sshbox"><b>SSH${workAll.length > 1 ? " · " + esc(d.name) : ""}</b> &nbsp;<code>ssh ${esc(h.alias)}</code>
       <button class="btn" data-copy="ssh ${esc(h.alias)}" style="padding:2px 9px;font-size:12.5px">Copy</button>
       <span class="dim" style="font-size:13px;margin-left:6px">${h.laptops ? h.laptops + " laptop" + (h.laptops === 1 ? "" : "s") + " set up" + (h.used ? " · last used " + esc(stamp(h.used, true)) : "") : "not set up on a laptop yet"}</span>
-      <details data-sshd="${esc(key)}" ${sshOpen[key] ? "open" : ""} style="margin-top:6px"><summary style="cursor:pointer;font-size:13.5px">${h.laptops ? "Set up another laptop" : "Set up this laptop (once)"}</summary>
+      <details data-sshd="${esc(key)}" style="margin-top:6px"><summary style="cursor:pointer;font-size:13.5px">${h.laptops ? "Set up another laptop" : "Set up this laptop (once)"}</summary>
         ${h.setup ? `<p style="margin:8px 0 0">Mac or Linux: paste this into a terminal on your laptop.</p>
         <code class="cmd">${esc(h.setup)}</code><button class="btn" data-copy="${esc(h.setup)}" style="padding:2px 9px;font-size:12.5px">Copy</button>
         <p style="margin:10px 0 0">Windows: paste this into PowerShell.</p>
@@ -1266,9 +1322,11 @@ function drawHomeBar() {
         <a href="#" data-sshreset="${esc(key)}" style="color:var(--ink)">Make a new key</a> if it leaks; laptops set up before then need the new command.</p>`
         : `<p class="note" style="margin:8px 0 0">The set-up command is not available on this cluster yet. Tell an admin.</p>`}
       </details></div>`; }).join("");
-  bar.innerHTML = (btns.length ? btns.join("") + `<span class="dim" id="homeMsg" style="font-size:13px;margin-left:6px"></span>
-    <p class="note" style="margin:6px 0 0">Nothing to set up first: this starts a small container of your own (half a core, 1 GiB, your saved folder at /data) and links it to your laptop. From its terminal, <code>kubectl</code> works on your own work here.</p>` : "") + sshHtml;
-  bar.querySelectorAll("[data-sshd]").forEach(el => el.addEventListener("toggle", () => { sshOpen[el.dataset.sshd] = el.open; }));
+  const msg = $("#homeMsg") ? $("#homeMsg").textContent : "";
+  if (!setHTML(bar, (btns.length ? btns.join("") + `<span class="dim" id="homeMsg" style="font-size:13px;margin-left:6px"></span>
+    <p class="note" style="margin:6px 0 0">Nothing to set up first: this starts a small container of your own (half a core, 1 GiB, your saved folder at /data) and links it to your laptop. From its terminal, <code>kubectl</code> works on your own work here.</p>` : "") + sshHtml, soft)) return;
+  if (msg && $("#homeMsg")) $("#homeMsg").textContent = msg;
+  bar.querySelectorAll("[data-sshd]").forEach(el => { el.open = !!sshOpen[el.dataset.sshd]; el.addEventListener("toggle", () => { sshOpen[el.dataset.sshd] = el.open; }); });
 }
 const sshOpen = {};
 let homeBusy = false;
@@ -1460,8 +1518,8 @@ let peopleAt = 0;
 async function renderPeople(force) {
   const box = $("#peopleBox");
   if (!box || !state) return;
-  if (!state.admin) { box.innerHTML = ""; return; }
-  if (!force && (Date.now() - peopleAt < 30000 || box.contains(document.activeElement))) return;
+  if (!state.admin) { setHTML(box, ""); return; }
+  if (!force && Date.now() - peopleAt < 30000) return;
   peopleAt = Date.now();
   let d;
   try { const r = await fetch("/api/admin/people", {cache: "no-store"}); if (!r.ok) return; d = await r.json(); } catch (e) { return; }
@@ -1483,7 +1541,7 @@ async function renderPeople(force) {
       unk.map(r => `<tr><td><b>${esc(r.shown_as || "—")}</b><br><span class="dim" style="font-size:12.5px">${esc(r.rancher)}</span></td><td class="dim">${r.github_id}</td><td style="white-space:normal">${r.owns.map(esc).join(", ") || `<span class="dim">none</span>`}</td>
         <td class="r ${r.running ? "warn" : "dim"}">${r.running || "—"}</td><td class="r dim">${r.last_login ? esc(stamp(r.last_login, true)) : "—"}</td>
         <td>${r.admin ? `<span class="dim">Rancher admin: left on</span>` : !r.enabled ? `<span class="chip bad">switched off</span>` : d.rancher_gate === "preview" ? `<span class="chip warn">would be switched off</span>` : d.rancher_gate === "enforce" ? `<span class="chip warn">being switched off</span>` : `<span class="dim">on</span>`}</td></tr>`).join("") + `</tbody></table></div>` : "");
-  box.innerHTML = reqHtml + claimHtml + whoHtml + `<div class="section-head"><h2>People and access</h2><p>Link an address to a bucket to let that person open its profile and workloads. Namespaces annotated <code>nst.io/email</code> link themselves.</p></div>
+  if (!setHTML(box, reqHtml + claimHtml + whoHtml + `<div class="section-head"><h2>People and access</h2><p>Link an address to a bucket to let that person open its profile and workloads. Namespaces annotated <code>nst.io/email</code> link themselves.</p></div>
     <div class="panel tablewrap"><form class="linkform" id="linkForm">
       <input type="email" id="lkEmail" placeholder="person@institution" required aria-label="E-mail address">
       <input id="lkBucket" list="bucketList" placeholder="bucket" required aria-label="Bucket">
@@ -1496,7 +1554,7 @@ async function renderPeople(force) {
       <td>${p.namespace || p.buckets.length ? `<button class="btn" data-adminwork="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Projects and work</button> ` : ""}${p.namespace ? `<button class="btn" data-folder="${esc(p.email)}" style="padding:3px 9px;font-size:13px">Folder size</button>` : ""}</td><td class="r">${p.logins}</td><td class="r dim">${p.last_seen ? esc(stamp(p.last_seen, true)) : "never"}</td></tr>`).join("") + `</tbody></table></div>
     <div class="section-head"><h2>Access log</h2><p>The latest 200 sign-ins, profile views and ownership changes.</p></div>
     <div class="panel tablewrap" style="max-height:420px;overflow:auto"><table><thead><tr><th>When</th><th>Who</th><th>What</th><th>Detail</th><th>From</th></tr></thead><tbody>` +
-    d.log.map(l => `<tr><td class="dim">${esc(stamp(l.ts, true))}</td><td>${esc(l.email)}</td><td class="${l.action.startsWith("refused") ? "bad" : ""}">${esc(l.action)}</td><td class="dim">${esc(l.detail)}</td><td class="dim">${esc(l.ip)}</td></tr>`).join("") + `</tbody></table></div>`;
+    d.log.map(l => `<tr><td class="dim">${esc(stamp(l.ts, true))}</td><td>${esc(l.email)}</td><td class="${l.action.startsWith("refused") ? "bad" : ""}">${esc(l.action)}</td><td class="dim">${esc(l.detail)}</td><td class="dim">${esc(l.ip)}</td></tr>`).join("") + `</tbody></table></div>`, !force)) return;
   if ($("#lkEmail")) { $("#lkEmail").value = keep[0]; $("#lkBucket").value = keep[1]; }
   jumpToAsked();
   $("#linkForm").onsubmit = async e => {

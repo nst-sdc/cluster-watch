@@ -148,11 +148,14 @@ spec:
             - {name: code, mountPath: /app/static/xterm.js, subPath: xterm.js}
             - {name: code, mountPath: /app/static/xterm.css, subPath: xterm.css}
             - {name: code, mountPath: /app/static/addon-fit.js, subPath: addon-fit.js}
+            - {name: guide, mountPath: /app/guide, readOnly: true}   # a folder, so guide edits show without a restart
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: cluster-watch-data}
         - name: code
           configMap: {name: cluster-watch-code}
+        - name: guide
+          configMap: {name: cluster-watch-code, optional: true, items: [{key: guide.json, path: guide.json}]}
 ---
 apiVersion: v1
 kind: Service

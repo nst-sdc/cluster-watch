@@ -12,6 +12,7 @@ import collections
 import gzip
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -3694,6 +3695,145 @@ def static_file(name):
     return _static_cache[name]
 
 
+# ---------- the student guide (docs/*.md), served at /guide/ to anyone, signed in or not ----------
+# In the cluster the updater puts docs/ into the code ConfigMap as guide.json, mounted as a folder at GUIDE_DIR so an
+# edit to the guide shows within a minute without restarting the dashboard. Run locally, docs/ is read directly.
+GUIDE_DIR = os.environ.get("GUIDE_DIR", os.path.join(HERE, "guide"))
+_guide = {"at": 0.0, "pages": {}}
+
+
+def guide_pages():
+    if time.time() - _guide["at"] > 30:
+        pages = {}
+        try:
+            with open(os.path.join(GUIDE_DIR, "guide.json"), encoding="utf-8") as f:
+                pages = {k: v for k, v in json.load(f).items() if isinstance(v, str)}
+        except (OSError, ValueError, AttributeError):
+            try:
+                folder = os.path.join(HERE, "docs")
+                for n in os.listdir(folder):
+                    if n.endswith(".md"):
+                        with open(os.path.join(folder, n), encoding="utf-8") as f:
+                            pages[n[:-3]] = f.read()
+            except OSError:
+                pass
+        _guide.update(at=time.time(), pages=pages)
+    return _guide["pages"]
+
+
+def _md_inline(s):
+    """One line of markdown to HTML. The text is escaped first, so nothing in a page can inject markup."""
+    s = html.escape(s, quote=True)
+    codes = []
+    s = re.sub(r"`([^`]+)`", lambda m: codes.append(m.group(1)) or "\x00%d\x00" % (len(codes) - 1), s)
+
+    def link(m):
+        text, url = m.group(1), html.unescape(m.group(2))
+        if not re.match(r"https?://", url):
+            url = re.sub(r"\.md(#|$)", r"\1", url) or "./"
+            if not re.fullmatch(r"[A-Za-z0-9._/#-]+", url):
+                return text
+            return '<a href="%s">%s</a>' % (html.escape(url), text)
+        return '<a href="%s" target="_blank" rel="noopener">%s</a>' % (html.escape(url), text)
+    s = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", link, s)
+    s = re.sub(r"&lt;(https?://[^\s&]+)&gt;", lambda m: '<a href="%s" target="_blank" rel="noopener">%s</a>' % (m.group(1), m.group(1)), s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"(?<![\w*])\*([^*\s][^*]*)\*(?![\w*])", r"<i>\1</i>", s)
+    return re.sub("\x00(\\d+)\x00", lambda m: "<code>%s</code>" % codes[int(m.group(1))], s)
+
+
+def md_to_html(text):
+    """The small part of markdown the guide uses: headings, paragraphs, lists, tables, code blocks."""
+    out, para, lines, i = [], [], text.replace("\r", "").split("\n"), 0
+
+    def flush():
+        if para:
+            out.append("<p>%s</p>" % _md_inline(" ".join(para)))
+            para.clear()
+
+    def cells(row):
+        row = row.strip().strip("|")
+        return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row)]
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith("```"):
+            flush()
+            j = i + 1
+            while j < len(lines) and not lines[j].startswith("```"):
+                j += 1
+            out.append("<pre><code>%s</code></pre>" % html.escape("\n".join(lines[i + 1:j])))
+            i = j + 1
+            continue
+        m = re.match(r"(#{1,4})\s+(.*)", ln)
+        if m:
+            flush()
+            n = len(m.group(1))
+            out.append("<h%d>%s</h%d>" % (n, _md_inline(m.group(2)), n))
+        elif ln.startswith("|") and i + 1 < len(lines) and re.fullmatch(r"\s*\|?[\s:|-]+\|?\s*", lines[i + 1]):
+            flush()
+            head, rows, i = cells(ln), [], i + 2
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append(cells(lines[i]))
+                i += 1
+            out.append('<div class="tw"><table><tr>%s</tr>%s</table></div>' % (
+                "".join("<th>%s</th>" % _md_inline(c) for c in head),
+                "".join("<tr>%s</tr>" % "".join("<td>%s</td>" % _md_inline(c) for c in r) for r in rows)))
+            continue
+        elif re.match(r"\s*([-*]|\d+\.)\s+", ln):
+            flush()
+            tag = "ol" if re.match(r"\s*\d+\.", ln) else "ul"
+            items = []
+            while i < len(lines) and (re.match(r"\s*([-*]|\d+\.)\s+", lines[i]) or (lines[i].startswith("  ") and lines[i].strip() and items)):
+                if re.match(r"\s*([-*]|\d+\.)\s+", lines[i]):
+                    items.append(re.sub(r"\s*([-*]|\d+\.)\s+", "", lines[i], count=1))
+                else:
+                    items[-1] += " " + lines[i].strip()
+                i += 1
+            out.append("<%s>%s</%s>" % (tag, "".join("<li>%s</li>" % _md_inline(t) for t in items), tag))
+            continue
+        elif not ln.strip():
+            flush()
+        else:
+            para.append(ln.strip())
+        i += 1
+    flush()
+    return "\n".join(out)
+
+
+GUIDE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>%(title)s · Cluster guide</title>
+<style>
+:root{--bg:#f4f4ef;--surface:#fff;--ink:#1c1f1d;--muted:#5d625f;--line:#dcdcd4;--code:#ecece5}
+@media (prefers-color-scheme:dark){:root{--bg:#141615;--surface:#1c1f1d;--ink:#e8eae6;--muted:#9da29e;--line:#2e322f;--code:#262a27;color-scheme:dark}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif}
+.wrap{max-width:760px;margin:0 auto;padding:20px 16px 64px}
+nav{display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:14px;margin-bottom:22px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+nav b{font-size:16px;margin-right:auto}
+a{color:var(--ink)}
+h1{font-size:28px;line-height:1.25;margin:8px 0 14px}h2{font-size:20px;margin:30px 0 8px}h3{font-size:17px;margin:22px 0 6px}
+code{background:var(--code);border-radius:5px;padding:1px 5px;font:13.5px ui-monospace,SFMono-Regular,Menlo,monospace}
+pre{background:var(--code);border-radius:9px;padding:12px 14px;overflow-x:auto}pre code{padding:0;background:none}
+.tw{overflow-x:auto}table{border-collapse:collapse;margin:10px 0;font-size:14.5px}
+th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}th{background:var(--surface)}
+li{margin:3px 0}
+</style></head><body><div class="wrap">
+<nav><b><a href="/guide/" style="text-decoration:none">Cluster guide</a></b>
+<a href="/">Dashboard</a><a href="%(slack)s" target="_blank" rel="noopener">Ask on Slack</a></nav>
+%(body)s
+</div></body></html>"""
+HELP_SLACK = os.environ.get("HELP_SLACK", "https://app.slack.com/client/T09FPCZRNN4/C0CNLT1PWP5")
+
+
+def guide_html(name):
+    """The page as bytes, or None if there is no such page."""
+    text = guide_pages().get(name or "index")
+    if text is None:
+        return None
+    t = re.search(r"^#\s+(.*)$", text, re.M)
+    return (GUIDE_PAGE % {"title": html.escape(t.group(1) if t else "Guide"), "slack": html.escape(HELP_SLACK),
+                          "body": md_to_html(text)}).encode()
+
+
 class Streams:
     """Terminals and live logs hold a thread and two connections each, so they are counted."""
     PER_PERSON, TOTAL = 6, 80
@@ -4391,6 +4531,19 @@ class Handler(BaseHTTPRequestHandler):
             base = PUBLIC_URL or "https://" + re.sub(r"[^A-Za-z0-9.:\[\]-]", "", self.headers.get("Host", ""))
             text = SSH_SETUP_PY.replace("__URL__", base).replace("__CID__", CLUSTER_ID).replace("__ALIAS__", SSH_ALIAS).replace("__PROXY__", repr(SSH_PROXY_PY))
             return self._send(200, text.encode(), "text/x-python; charset=utf-8", extra=(("Cache-Control", "no-store"),))
+        if path == "/guide":
+            self.send_response(301)
+            self.send_header("Location", "/guide/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/guide/"):
+            name = re.sub(r"\.md$", "", path[7:])
+            page = guide_html(name) if re.fullmatch(r"[A-Za-z0-9_-]*", name) else None
+            if page is None:
+                return self._send(404, b"No such page. <a href='/guide/'>Back to the guide</a>", "text/html; charset=utf-8")
+            return self._send(200, page, "text/html; charset=utf-8", gz=gzip.compress(page, 6), extra=(
+                ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:"),))
         if path.startswith("/static/"):
             name = path[8:]
             got = static_file(name) if name in STATIC else None

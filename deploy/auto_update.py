@@ -1,7 +1,7 @@
 """Keeps a cluster's dashboard on the latest commit of the main branch. Runs every few minutes as a CronJob
 (deploy/auto-update.yaml), inside the cluster, with permission only over the dashboard's own code and deployment.
 
-It deploys CODE only: server.py, static/ and plugins/ (bundled into one plugins.json). Changes under deploy/ (permissions, settings) are never applied
+It deploys CODE only: server.py, static/, plugins/ (bundled into one plugins.json) and the guide in docs/ (guide.json). Changes under deploy/ (permissions, settings) are never applied
 automatically - a merged pull request cannot give the dashboard more power; an admin applies those by hand.
 If the new code does not compile, or the dashboard does not come back healthy, the previous code is put back
 and that commit is not tried again."""
@@ -64,6 +64,15 @@ def plugins(tar, root):
     return json.dumps(out, indent=1, sort_keys=True)
 
 
+def guide(tar, root):
+    """docs/*.md as one file. A change to the guide alone is applied without restarting the dashboard."""
+    pre, out = root + "/docs/", {}
+    for n in sorted(tar.getnames()):
+        if n.startswith(pre) and n.endswith(".md") and "/" not in n[len(pre):]:
+            out[n[len(pre):-3]] = tar.extractfile(n).read().decode()
+    return json.dumps(out, indent=1, sort_keys=True)
+
+
 def main():
     # The plain download link, not the GitHub API: the API allows only 60 anonymous calls an hour per network address,
     # and a whole campus shares one. The archive carries the commit it was made from.
@@ -81,8 +90,13 @@ def main():
     root = tar.getnames()[0].split("/")[0]
     new = {key: tar.extractfile("%s/%s" % (root, path)).read().decode() for key, path in FILES.items()}
     new["plugins.json"] = plugins(tar, root)
+    new["guide.json"] = guide(tar, root)
     old = kube("GET", CM).get("data") or {}
-    if all(old.get(k) == v for k, v in new.items()) and (running or notes.get("cluster-watch/commit-seen")):
+    if all(old.get(k) == v for k, v in new.items() if k != "guide.json") and (running or notes.get("cluster-watch/commit-seen")):
+        if old.get("guide.json") != new["guide.json"]:
+            # the guide is mounted as a folder, which the cluster refreshes by itself within a minute
+            kube("PATCH", CM, {"data": {"guide.json": new["guide.json"]}}, MERGE)
+            print("guide updated from %s" % sha[:9])
         # only docs or deploy/ changed: nothing to roll out, so nobody is interrupted
         kube("PATCH", DEP, {"metadata": {"annotations": {"cluster-watch/commit-seen": sha}}}, MERGE)
         return print("no code change in %s" % sha[:9])

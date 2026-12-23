@@ -1,0 +1,12 @@
+{
+  "type": "connect",
+  "title": "Set up Python",
+  "about": "Install Python, pip, git and a few tools, and make a Python environment in your saved folder",
+  "note": "Installs python3, pip, venv, git, rsync and htop if they are missing, and makes a Python environment in your saved folder, /data/venv, that is kept across restarts (a container with another Python version gets its own, such as /data/venv-3.12). New terminals start inside it. Installed programs are lost when the container restarts: press this again after a restart, it only adds what is missing.",
+  "script": "python-setup.sh",
+  "skip": [
+    "shell"
+  ],
+  "home": true,
+  "home_title": "Set up Python"
+}

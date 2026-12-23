@@ -4,6 +4,24 @@
 
 You can reach your space from your laptop's terminal, from any Wi-Fi, with no VPN.
 
+## What is SSH?
+
+**SSH** ("secure shell") is the standard way to use another computer's terminal from your own. You type commands
+in your laptop's terminal, they run on the other computer, and you see the results, all over an encrypted
+connection. It's how almost everyone works on servers and clusters.
+
+With SSH you can:
+
+- run commands in your container as if you were sitting at it
+- copy files both ways (`scp`, `rsync`)
+- connect editors like **VS Code** to it, so you edit on the cluster with your own editor
+- keep long jobs running after you disconnect
+
+**How it reaches the cluster here.** The cluster's machines are not directly on the internet. The setup command
+installs a small helper on your laptop. When you type `ssh rishihood`, the helper carries the connection over the
+dashboard's normal web address (the same one your browser uses) into your own container. That's why no VPN and no
+special network are needed. Your access key stays on your laptop, and you can make a new one on the dashboard.
+
 ## Set up your laptop (once per laptop, per cluster)
 
 1. On the dashboard, open the SSH box in your space.

@@ -24,10 +24,12 @@ then drop back on their own.
 
 ## What you can do from the dashboard
 
-- start an app, a one-time job, or a job on a schedule
+- start a Linux workspace, an app, a one-time job or a job on a schedule
 - open a terminal in any of your running containers, and read live logs
-- open VS Code in the browser (the VS Code button)
+- connect VS Code on your laptop (the VS Code button), or set up Python with one click
 - see your own usage over time
+
+All of it is explained in [What you can do](what-you-can-do.md).
 
 ## Things to know
 

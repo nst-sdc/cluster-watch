@@ -9,7 +9,8 @@
 
 ## Install tools
 
-Containers start almost empty. Install what you need:
+Containers start almost empty. The quickest way is the **Set up Python** button on the dashboard (see
+[Plugins](plugins.md)), which installs the usual tools and makes the environment below for you. Or install by hand:
 
 ```
 apt-get update

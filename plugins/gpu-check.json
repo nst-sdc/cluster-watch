@@ -1,0 +1,8 @@
+{
+  "type": "connect",
+  "title": "Check the GPU",
+  "about": "Show the GPU this container can use, and whether PyTorch can see it",
+  "note": "Shows the GPU this container has, how much of its memory is in use, and whether PyTorch (if installed) can use it. A container gets a GPU only when it was started with a GPU share; on your home base use ssh gpu.<cluster> after a GPU request is approved.",
+  "script": "gpu-check.sh",
+  "skip": ["shell"]
+}

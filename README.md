@@ -1,5 +1,7 @@
 # cluster-watch
 
+**Using the cluster?** Read the [student guide](https://nst-sdc.github.io/cluster-watch/) (source in `docs/`) and ask questions in the [cluster Slack channel](https://app.slack.com/client/T09FPCZRNN4/C0CNLT1PWP5).
+
 Live view of who is using the cluster. Every owner is one bucket; the level is the CPU they are using right now.
 
 - **Sign-in** is by a 6-digit code e-mailed to an institution address (`ALLOWED_EMAIL_DOMAINS`). No passwords.

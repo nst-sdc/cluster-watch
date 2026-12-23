@@ -27,6 +27,7 @@ h1,h2,h3,p{margin:0}
 button{font:inherit;color:inherit;cursor:pointer}
 header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 header h1{font-size:20px;letter-spacing:-.01em;font-weight:650}
+header a.btn{color:var(--ink);text-decoration:none;font-size:13.5px;padding:6px 11px}
 .live{display:inline-flex;align-items:center;gap:7px;color:var(--muted);font-size:13px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 0 var(--ok);animation:pulse 2s infinite}
 .stale .dot{background:var(--warn);animation:none}
@@ -205,12 +206,15 @@ input[type=password]{width:100%;padding:9px 11px;border-radius:8px;border:1px so
     <div class="seg" id="clusterSwitch" role="group" aria-label="Cluster" hidden></div>
     <span class="live" id="live" hidden><span class="dot"></span><span id="liveText">connecting…</span></span>
     <span class="spacer"></span>
+    <a class="btn" href="https://nst-sdc.github.io/cluster-watch/" target="_blank" rel="noopener">Guide</a>
+    <a class="btn" href="https://app.slack.com/client/T09FPCZRNN4/C0CNLT1PWP5" target="_blank" rel="noopener">Ask on Slack</a>
     <span class="who" id="who" hidden></span>
     <span class="badge" id="role" hidden>member</span>
     <button class="btn" id="authBtn" hidden>Sign out</button>
   </header>
   <div id="app"><div class="loading">Reading the cluster…</div></div>
   <footer class="pagefoot">Built in the open by students.
+    <a href="https://nst-sdc.github.io/cluster-watch/" target="_blank" rel="noopener">How to use the cluster</a> ·
     <a href="https://github.com/nst-sdc/cluster-watch/issues/new" target="_blank" rel="noopener">Report a problem or suggest a feature</a> ·
     <a href="https://github.com/nst-sdc/cluster-watch" target="_blank" rel="noopener">Code on GitHub</a> (pull requests welcome) ·
     <a href="https://app.slack.com/client/T09FPCZRNN4/C0CNLT1PWP5" target="_blank" rel="noopener">Discuss on Slack</a></footer>

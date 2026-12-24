@@ -82,7 +82,8 @@ spec:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
             - {name: PUBLIC_HTTPS, value: "1"}
             - {name: PUBLIC_URL, value: "https://cluster.nstsdc.org"}   # shown on the other cluster's dashboard as where to sign in for compute here
-            - {name: PEERS, value: '[{"name":"Rishihood","url":"https://cluster.airis.org.in"}]'}
+            # Adypu runs on its own since 24 Dec 2026: not linked to Rishihood either way.
+            - {name: PEERS, value: '[]'}
             - name: PEER_TOKEN
               valueFrom: {secretKeyRef: {name: cluster-watch-peer, key: token}}
             - {name: POLL_SECONDS, value: "3"}        # the cluster only produces new usage readings every ~15 s

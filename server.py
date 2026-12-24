@@ -4480,10 +4480,18 @@ class Handler(BaseHTTPRequestHandler):
                 return AUTH.read_session(v)
         return None
 
+    def _https(self):
+        """Whether this request reached us over HTTPS. Behind Cloudflare it always does. A bare campus address such as
+        http://10.7.27.226:30080 is plain HTTP, and a browser would silently drop a Secure cookie there."""
+        if self.headers.get("X-Forwarded-Proto", "") == "https" or "https" in self.headers.get("CF-Visitor", ""):
+            return True
+        host = self.headers.get("Host", "").rsplit(":", 1)[0].strip("[]")
+        if re.fullmatch(r"[0-9.]+|[0-9a-fA-F:]+", host or "x"):
+            return False
+        return os.environ.get("PUBLIC_HTTPS") == "1"
+
     def _cookie(self, value, max_age):
-        https = (self.headers.get("X-Forwarded-Proto", "") == "https" or "https" in self.headers.get("CF-Visitor", "")
-                 or os.environ.get("PUBLIC_HTTPS") == "1")
-        secure = "; Secure" if https else ""
+        secure = "; Secure" if self._https() else ""
         return ("Set-Cookie", "cw_session=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=%d%s" % (value, max_age, secure))
 
     def do_GET(self):
@@ -4518,7 +4526,7 @@ class Handler(BaseHTTPRequestHandler):
             url, nonce = GITHUB.login_start()
             self.send_response(302)
             self.send_header("Location", url)
-            self.send_header("Set-Cookie", "cw_gh=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=600%s" % (nonce, "; Secure" if os.environ.get("PUBLIC_HTTPS") == "1" else ""))
+            self.send_header("Set-Cookie", "cw_gh=%s; Path=/; HttpOnly; SameSite=Lax; Max-Age=600%s" % (nonce, "; Secure" if self._https() else ""))
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -5144,7 +5152,7 @@ class Handler(BaseHTTPRequestHandler):
                 out = {"error": "GitHub could not be reached. Try again in a moment."}
             if out.get("error"):
                 return self._json(401, out)
-            sec = "; Secure" if os.environ.get("PUBLIC_HTTPS") == "1" else ""
+            sec = "; Secure" if self._https() else ""
             if out.get("need_email"):  # GitHub is proven; the browser keeps that for a few minutes while the address is confirmed
                 return self._json(200, {"need_email": True, "login": out["login"], "old": out["old"], "stale": out.get("stale", 0)},
                                   extra=(("Set-Cookie", "cw_ghp=%s; Path=/; HttpOnly; SameSite=Strict; Max-Age=900%s" % (out["pending"], sec)),))

@@ -81,9 +81,9 @@ spec:
             - {name: PYTHONDONTWRITEBYTECODE, value: "1"}
             - {name: PUBLIC_HTTPS, value: "1"}
             - {name: PUBLIC_URL, value: "https://cluster.airis.org.in"}   # shown on the other cluster's dashboard as where to sign in for compute here
-            - name: PEERS
-              value: '[{"name":"Adypu","url":"https://cluster.nstsdc.org"}]'
-            - {name: PUSH_TO, value: '["https://cluster.nstsdc.org"]'}
+            # Rishihood runs on its own since 24 Dec 2026: not linked to Adypu either way.
+            - {name: PEERS, value: '[]'}
+            - {name: PUSH_TO, value: '[]'}
             - name: PEER_TOKEN
               valueFrom: {secretKeyRef: {name: cluster-watch-peer, key: token}}
             - {name: POLL_SECONDS, value: "3"}        # the cluster only produces new usage readings every ~15 s
@@ -162,6 +162,18 @@ metadata:
 spec:
   selector: {app: cluster-watch}
   ports: [{port: 80, targetPort: 8080}]
+---
+# The same dashboard on the campus network, without going through Cloudflare: http://<any machine's campus address>:30080
+# (for example http://10.7.27.226:30080). Sign-in by e-mail code works there too; GitHub sign-in needs the public address.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cluster-watch-campus
+  namespace: cluster-watch
+spec:
+  type: NodePort
+  selector: {app: cluster-watch}
+  ports: [{port: 80, targetPort: 8080, nodePort: 30080}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

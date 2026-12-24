@@ -163,8 +163,8 @@ spec:
   selector: {app: cluster-watch}
   ports: [{port: 80, targetPort: 8080}]
 ---
-# The same dashboard on the campus network, without going through Cloudflare: http://<any machine's campus address>:30080
-# (for example http://10.7.27.226:30080). Sign-in by e-mail code works there too; GitHub sign-in needs the public address.
+# The same dashboard on the campus network, without going through Cloudflare: http://<any machine's campus address>:30088
+# (for example http://10.7.27.226:30088). Sign-in by e-mail code works there too; GitHub sign-in needs the public address.
 apiVersion: v1
 kind: Service
 metadata:
@@ -173,7 +173,7 @@ metadata:
 spec:
   type: NodePort
   selector: {app: cluster-watch}
-  ports: [{port: 80, targetPort: 8080, nodePort: 30080}]
+  ports: [{port: 80, targetPort: 8080, nodePort: 30088}]
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress

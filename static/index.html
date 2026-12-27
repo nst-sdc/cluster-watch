@@ -1099,16 +1099,14 @@ async function renderMine(force) {
   if (slot && oldWork && oldWork.firstChild) { slot.replaceWith(oldWork); drawAskCluster(); refreshWork(); }
   else if (slot) renderWork();
   restore();
-  if ($("#claimForm")) $("#claimForm").onsubmit = async e => {
-    e.preventDefault();
+  if ($("#claimForm")) $("#claimForm").onsubmit = once(async e => {
     const f = new FormData(e.target), r = await post("/api/me/claim", {namespace: f.get("namespace"), reason: f.get("reason"), admin: f.get("admin") || ""});
     if (!r.ok) { $("#claimErr").textContent = (await r.json().catch(() => ({}))).error || "Could not send it."; return; }
     e.target.reset();
     renderMine(true);
-  };
+  });
   if ($("#wakeBtn")) $("#wakeBtn").onclick = async () => { const r = await post("/api/me/wake", {}); if (!r.ok) alert((await r.json().catch(() => ({}))).error || "Could not start it again."); renderMine(true); };
-  if ($("#askForm")) $("#askForm").onsubmit = async e => {
-    e.preventDefault();
+  if ($("#askForm")) $("#askForm").onsubmit = once(async e => {
     const f = new FormData(e.target), body = {cpu: +f.get("cpu"), mem_gi: +f.get("mem_gi"), gpu: +f.get("gpu"), days: +f.get("days"),
       reason: f.get("reason"), urgent: f.has("urgent"), keep_running: f.has("keep_running"), cluster: f.get("cluster") || "", admin: f.get("admin") || ""};
     const sentTo = f.get("admin") ? e.target.querySelector("[name=admin]").selectedOptions[0].textContent.split(" · ")[0] : "all admins";
@@ -1117,8 +1115,20 @@ async function renderMine(force) {
     alert(`Sent to ${sentTo} by e-mail. You will get a mail when it is answered, and it shows under Your requests meanwhile.`);
     e.target.reset(); $("#askBox").open = false;
     renderMine(true);
-  };
+  });
 }
+
+// A form that sends something an admin has to answer goes out once: a double click, or a second press while the first
+// is still on its way, used to file the same request twice. The send button stays greyed until the answer comes back.
+const once = handler => async e => {
+  e.preventDefault();
+  const form = e.target;
+  if (form._sending) return;
+  form._sending = true;
+  const btns = [...form.querySelectorAll("button, [type=submit]")];
+  btns.forEach(b => b.disabled = true);
+  try { await handler(e); } finally { form._sending = false; btns.forEach(b => b.disabled = false); }
+};
 
 /* ---------- members: run things from the browser, on this cluster or the other one ---------- */
 const INP = `style="padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;width:100%"`;

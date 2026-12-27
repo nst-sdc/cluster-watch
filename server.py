@@ -88,6 +88,9 @@ MANAGED_LABEL = "app.kubernetes.io/managed-by"
 # Web addresses for people's apps: name.<APP_DOMAIN>. Empty = switched off. Needs the ingress rules in deploy/provision-rbac.yaml.
 APP_DOMAIN = os.environ.get("APP_DOMAIN", "").strip().lower().strip(".")
 INGRESS_CLASS = os.environ.get("INGRESS_CLASS", "traefik")
+# GPU machines are often kept for GPU work with a taint such as nvidia.com/gpu=reserved:NoSchedule (Adypu's nst-n6),
+# so CPU-only containers stay off them. A container that asks for a GPU is exactly what they are for.
+GPU_TOLERATIONS = [{"key": "nvidia.com/gpu", "operator": "Exists", "effect": "NoSchedule"}]
 RESERVED_HOSTS = set("www api app apps admin mail smtp ftp ns ns1 ns2 cluster cluster-ru rancher os oss oss-tracker docs status "
                      "grafana prometheus longhorn traefik argocd fleet registry git auth login sso id nst nstsdc".split())
 STORAGE_CLASS = os.environ.get("STORAGE_CLASS", "")   # for saved folders; empty = the cluster's default
@@ -2612,6 +2615,8 @@ class Workspace:
             ctr["ports"] = [{"containerPort": port}]
         labels = {"app": name}
         pod = {"containers": [ctr]}
+        if gpu:
+            pod["tolerations"] = GPU_TOLERATIONS
         if home:
             pod["serviceAccountName"] = "u-" + ns[2:]   # kubectl inside it is them: it sees and changes only their namespace
             pod["hostname"] = HOME_NAME                   # the same machine name after every restart
@@ -2863,8 +2868,11 @@ class Workspace:
         c = obj["spec"]["template"]["spec"]["containers"][0]
         old = {k: c[k] for k in self.KEEP if k in c}
         c2 = self._sudo_ok(dict({k: v for k, v in c.items() if k not in self.KEEP}, **new))
+        spec = {"containers": [c2]}
+        if "nvidia.com/gpu" in ((c2.get("resources") or {}).get("limits") or {}):
+            spec["tolerations"] = GPU_TOLERATIONS   # now asking for a GPU: it may go to a machine kept for GPU work
         kube_as(tok, "PATCH", path, {"metadata": {"annotations": {self.PREVIOUS: json.dumps(old, separators=(",", ":"))}},
-                                     "spec": {"template": {"spec": {"containers": [c2]}}}}, "application/merge-patch+json")
+                                     "spec": {"template": {"spec": spec}}}, "application/merge-patch+json")
 
     def edit(self, email, body):
         """Change the image, command or size of a running app in place; the earlier settings are kept for one step back."""

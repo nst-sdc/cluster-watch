@@ -1531,6 +1531,7 @@ class Provisioner:
     def __init__(self, path):
         self.path = path
         self.lock = threading.Lock()
+        self.ask_lock = threading.Lock()
         db = self._open()
         db.executescript("""
             CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY, namespace TEXT UNIQUE, status TEXT, created INTEGER,
@@ -1968,19 +1969,25 @@ class Provisioner:
         reason = str(body.get("reason", "")).strip()[:500]
         if len(reason) < 10:
             return "Say what the extra compute is for (a sentence is enough)."
-        db = self._open()
-        try:
-            if not db.execute("SELECT 1 FROM accounts WHERE email=?", (email,)).fetchone():
-                return "You do not have a namespace yet."
-            if db.execute("SELECT COUNT(*) FROM requests WHERE email=? AND status='pending'", (email,)).fetchone()[0] >= 2:
-                return "You already have two requests waiting for an answer."
-            with db:
-                rid = db.execute("INSERT INTO requests(email, created, cpu, mem_gi, gpu, days, keep_running, urgent, reason, status)"
-                                 " VALUES(?,?,?,?,?,?,?,?,?,'pending')",
-                                 (email, int(time.time()), cpu, mem, gpu, days, int(bool(body.get("keep_running"))),
-                                  int(bool(body.get("urgent"))), reason)).lastrowid
-        finally:
-            db.close()
+        with self.ask_lock:  # two copies of one request arriving together must not both pass the check below
+            db = self._open()
+            try:
+                if not db.execute("SELECT 1 FROM accounts WHERE email=?", (email,)).fetchone():
+                    return "You do not have a namespace yet."
+                # The same request sent again within two minutes (a double click, a page that sent twice) is the one already
+                # filed: say it went through, file nothing new, and mail nobody a second time.
+                if db.execute("SELECT 1 FROM requests WHERE email=? AND created>=? AND cpu=? AND mem_gi=? AND gpu=? AND days=? AND reason=?",
+                              (email, int(time.time()) - 120, cpu, mem, gpu, days, reason)).fetchone():
+                    return None
+                if db.execute("SELECT COUNT(*) FROM requests WHERE email=? AND status='pending'", (email,)).fetchone()[0] >= 2:
+                    return "You already have two requests waiting for an answer."
+                with db:
+                    rid = db.execute("INSERT INTO requests(email, created, cpu, mem_gi, gpu, days, keep_running, urgent, reason, status)"
+                                     " VALUES(?,?,?,?,?,?,?,?,?,'pending')",
+                                     (email, int(time.time()), cpu, mem, gpu, days, int(bool(body.get("keep_running"))),
+                                      int(bool(body.get("urgent"))), reason)).lastrowid
+            finally:
+                db.close()
         sent = ask_admins(body.get("admin"), "%sCompute request from %s on %s" % ("Urgent: " if body.get("urgent") else "", AUTH.name_of(email) or email, CLUSTER_NAME),
                           "%s (%s) asks for %g cores, %g GiB of memory and %d GPU for %d days on %s.\n\nWhat it is for:\n%s" % (
                               AUTH.name_of(email) or email, email, cpu, mem, gpu, days, CLUSTER_NAME, reason),

@@ -2114,6 +2114,26 @@ class Provisioner:
                 "idle": {"warn_days": IDLE_WARN_DAYS, "stop_days": IDLE_STOP_DAYS, "busy_hours": PRESSURE_IDLE_HOURS,
                          "busy_grace": PRESSURE_GRACE_MINUTES}}
 
+    GRANT_EVENTS = ("asked for more", "quota set", "idle warning", "stopped idle workloads", "connected by SSH",
+                    "started app", "stopped app", "restarted app", "deployed")
+
+    def grants(self, email):
+        """For an admin opening someone's profile: their recent approved requests (with when each ends) and the events
+        around them, so it is plain whether extra compute is being used, sitting idle or about to run out."""
+        db = self._open()
+        try:
+            reqs = [dict(r) for r in db.execute("SELECT id, created, cpu, mem_gi, gpu, days, reason, status, decided_by, decided, expires, urgent "
+                                                "FROM requests WHERE email=? AND status IN ('approved','ended') ORDER BY decided DESC LIMIT 6", (email,))]
+            since = min([r["decided"] or r["created"] for r in reqs] + [int(time.time()) - 14 * 86400])
+            marks = ",".join("?" * len(self.GRANT_EVENTS))
+            events = [dict(ts=r[0], action=r[1], detail=r[2]) for r in db.execute(
+                "SELECT ts, action, detail FROM audit WHERE email=? AND ts>=? AND action IN (%s) ORDER BY ts DESC LIMIT 400" % marks,
+                (email, since) + self.GRANT_EVENTS)]
+        finally:
+            db.close()
+        return {"now": int(time.time()), "requests": reqs, "events": events, "quota": self.quota_for(email), "minimum": MIN_QUOTA,
+                "gpu_unit_mib": GPU_MEM_MIB, "idle_hours": PRESSURE_IDLE_HOURS}
+
     def overview(self):
         db = self._open()
         out = {"mode": PROVISION,
@@ -4769,6 +4789,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, ("\n".join(lines) + "\n").encode(), "text/csv; charset=utf-8",
                                   extra=(("Content-Disposition", 'attachment; filename="%s-who-is-who.csv"' % CLUSTER_NAME.lower()),))
             self._json(200, dict(AUTH.people(), compute=PROV.overview(), names=AUTH.names(), claims=WORK.claims(), rancher=AUTH.rancher_accounts(), rancher_gate=RANCHER_GATE))
+        elif path == "/api/admin/grants":   # one person's extra compute: what was granted, until when, and what happened since
+            if not admin:
+                return self._json(403, {"error": "admins only"})
+            who_ = urllib.parse.parse_qs(self.path.partition("?")[2]).get("email", [""])[0].strip().lower()
+            if "@" not in who_:
+                return self._json(400, {"error": "bad request"})
+            self._json(200, PROV.grants(who_))
         elif path == "/api/admin/work":
             if not admin:
                 return self._json(403, {"error": "admins only"})

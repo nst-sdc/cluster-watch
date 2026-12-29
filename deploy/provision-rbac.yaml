@@ -33,6 +33,10 @@ rules:
   - apiGroups: ["apps"]
     resources: ["deployments", "statefulsets"]
     verbs: ["get", "list", "patch"]   # scale idle workloads to zero and back
+  # While people wait for space, lower what an under-used container reserves, in place: it keeps running.
+  - apiGroups: [""]
+    resources: ["pods/resize"]
+    verbs: ["patch"]
   # Web addresses for people's apps (APP_DOMAIN). list: an address already used anywhere in the
   # cluster is refused. create/delete: only ever in namespaces the dashboard created.
   - apiGroups: ["networking.k8s.io"]

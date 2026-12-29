@@ -131,6 +131,25 @@ input[type=password]{width:100%;padding:9px 11px;border-radius:8px;border:1px so
 .ranges{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
 .ranges .since{font-size:13px;color:var(--muted)}
 .chartbox{margin:6px 0 18px}
+.gcard{border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:10px 0;background:var(--surface)}
+.gc-top{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;align-items:flex-start}
+.gc-what{font-size:17px;font-weight:600;letter-spacing:-.01em}
+.gc-sub{font-size:12.5px;color:var(--muted);margin-top:2px}
+.gc-left{text-align:right;min-width:0}
+.gc-lbl{font-size:11.5px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.cd{font-size:24px;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.cd.ok{color:var(--ink)} .cd.warn{color:var(--warn)} .cd.bad{color:var(--danger)}
+.gc-span{margin:12px 0 10px}
+.gc-state{display:flex;align-items:center;gap:8px;font-size:13.5px;font-weight:550}
+.gc-state .dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+.gc-state.ok{color:var(--ok)} .gc-state.warn{color:var(--warn)}
+.gmeters{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:14px;margin:12px 0 8px}
+.gm-h{display:flex;justify-content:space-between;gap:8px;font-size:12.5px;color:var(--muted)}
+.gm-h b{color:var(--ink);font-weight:600} .gm-h small{color:var(--muted);font-weight:450}
+.gm-n{font-size:12px;color:var(--muted);margin-top:4px}
+.gc-why{font-size:13px;margin-top:6px;overflow-wrap:anywhere}
+.gc-foot{font-size:12.5px;margin-top:8px}
+.gc-tl{margin-top:8px;font-size:12.5px} .gc-tl summary{cursor:pointer;color:var(--muted)} .gc-tl div{padding:3px 0;border-top:1px solid var(--line)}
 .chartbox h3{font-size:13px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
 .chartbox h3 span{text-transform:none;letter-spacing:0;font-weight:450;display:inline-flex;align-items:center;gap:6px}
 .key{width:16px;height:0;border-top:2px solid var(--liquid);display:inline-block}
@@ -715,7 +734,7 @@ const localView = () => { const me = ((state && state.clusters) || []).find(c =>
 function openDialog(id, title, sinceText) {
   openBucket = id; histFirst = true; openWork = null; insideOpen = {};
   $("#dTitle").textContent = title;
-  $("#dBody").innerHTML = histShell(sinceText) + `<div id="dLive"></div><div id="dWorks"></div>`;
+  $("#dBody").innerHTML = `<div id="dGrant"></div>` + histShell(sinceText) + `<div id="dLive"></div><div id="dWorks"></div>`;
   loadWorks();
   const e = entity(id);
   if (e && e.kind === "node") {
@@ -746,10 +765,88 @@ function showBucket(id) {
     : [((state.emails && state.emails[b.id]) || []).map(esc).join(", "), b.since ? `On the cluster since ${esc(day(b.since))}.` : ""].filter(Boolean).join(" · "));
   renderLive();
 }
+/* ---------- extra compute on an open profile: what was granted, how much of it is used, and when it runs out ---------- */
+let grantData = {email: "", at: 0, d: null};
+async function loadGrants(email) {
+  if (grantData.email === email && Date.now() - grantData.at < 20000) return;
+  grantData = {email, at: Date.now(), d: grantData.email === email ? grantData.d : null};
+  try { const r = await fetch("/api/admin/grants?email=" + encodeURIComponent(email), {cache: "no-store"}); if (r.ok) grantData.d = await r.json(); } catch (e) {}
+  renderLive();
+}
+const left = s => s <= 0 ? "ended" : s >= 86400 ? `${Math.floor(s / 86400)}d ${String(Math.floor(s % 86400 / 3600)).padStart(2, "0")}h ${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}m`
+  : `${String(Math.floor(s / 3600)).padStart(2, "0")}:${String(Math.floor(s % 3600 / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const leftClass = s => s <= 0 ? "bad" : s < 3600 ? "bad" : s < 86400 ? "warn" : "ok";
+// Every countdown on the page moves once a second, between polls.
+function tickCountdowns() {
+  document.querySelectorAll("[data-ends]").forEach(el => {
+    const s = +el.dataset.ends - Date.now() / 1000;
+    el.textContent = left(s);
+    el.className = "num cd " + leftClass(s);
+  });
+  document.querySelectorAll("[data-span]").forEach(el => {
+    const [a, z] = el.dataset.span.split("-").map(Number), f = Math.min(1, Math.max(0, (Date.now() / 1000 - a) / (z - a)));
+    el.style.width = (f * 100).toFixed(2) + "%";
+    el.style.background = f > .95 ? "var(--danger)" : f > .8 ? "var(--warn)" : "var(--liquid)";
+  });
+}
+setInterval(tickCountdowns, 1000);
+function grantHtml(b, d) {
+  if (!d) return "";
+  const now = Date.now() / 1000, live = d.requests.filter(r => r.status === "approved" && r.expires > now),
+        past = d.requests.filter(r => !(r.status === "approved" && r.expires > now)).slice(0, 3);
+  const run = (b.pods || []).filter(p => p.phase === "Running"), gpuPods = run.filter(p => p.gpu);
+  const gpuHeld = gpuPods.reduce((a, p) => a + (p.gpu_mem || 0), 0), unit = (d.gpu_unit_mib || 0) * 1048576;
+  const ev = d.events || [], lastOf = a => ev.find(e => e.action === a), ssh = ev.filter(e => e.action === "connected by SSH");
+  const lastSeen = ev.find(e => ["connected by SSH", "started app", "restarted app", "deployed"].includes(e.action));
+  const meter = (label, now_, of, fmt, note) => {
+    const f = of ? Math.min(1, now_ / of) : 0;
+    return `<div class="gmeter"><div class="gm-h"><span>${label}</span><b class="num">${fmt(now_)} <small>of ${fmt(of)}</small></b></div>
+      <div class="bar"><i style="width:${(f * 100).toFixed(1)}%;background:${f > .9 ? "var(--warn)" : "var(--liquid)"}"></i></div>${note ? `<div class="gm-n">${note}</div>` : ""}</div>`;
+  };
+  const card = r => {
+    const start = r.decided || r.created, idleStop = ev.find(e => e.action === "stopped idle workloads" && e.ts >= start),
+          idleWarn = ev.find(e => e.action === "idle warning" && e.ts >= start);
+    let health, cls;
+    if (r.gpu && gpuPods.length) { health = `GPU in use by ${gpuPods.map(p => esc(p.work || p.name)).join(", ")}`; cls = "ok"; }
+    else if (r.gpu && idleStop) { health = `GPU free: the dashboard stopped their work after ${d.idle_hours} idle hours, ${esc(age(Math.round(now - idleStop.ts)))} ago`; cls = "warn"; }
+    else if (r.gpu) { health = "GPU granted but nothing running holds it"; cls = "warn"; }
+    else if (run.length) { health = `${run.length} container${run.length === 1 ? "" : "s"} running`; cls = "ok"; }
+    else { health = "Granted but nothing is running"; cls = "warn"; }
+    return `<div class="gcard">
+      <div class="gc-top">
+        <div><div class="gc-what">${r.gpu ? `<b>${r.gpu} GPU</b> · ` : ""}${r.cpu} cores · ${r.mem_gi} GiB${r.urgent ? ` <span class="chip warn">urgent</span>` : ""}</div>
+          <div class="gc-sub">Approved by ${esc((r.decided_by || "").split("@")[0] || "an admin")} on ${esc(stamp(start, true))} for ${r.days} day${r.days === 1 ? "" : "s"} · request #${r.id}</div></div>
+        <div class="gc-left"><div class="gc-lbl">Ends in</div><div data-ends="${r.expires}" class="num cd ${leftClass(r.expires - now)}">${left(r.expires - now)}</div>
+          <div class="gc-sub">${esc(stamp(r.expires, true))}</div></div>
+      </div>
+      <div class="bar gc-span"><i data-span="${start}-${r.expires}"></i></div>
+      <div class="gc-state ${cls}"><span class="dot"></span>${health}</div>
+      <div class="gmeters">
+        ${meter("CPU in use", b.cpu || 0, r.cpu, v => cores(v), `reserved by their containers: ${cores(b.cpu_req || 0)}`)}
+        ${meter("Memory in use", b.mem || 0, r.mem_gi * 1073741824, v => mem(v), `reserved: ${mem(b.mem_req || 0)}`)}
+        ${r.gpu ? meter("GPU memory in use", gpuHeld, r.gpu * unit || gpuHeld || 1, v => mem(v), gpuPods.length ? `on ${esc([...new Set(gpuPods.map(p => p.node).filter(Boolean))].join(", "))}` : "no GPU container running") : ""}
+        ${r.gpu ? meter("GPU busy", b.gpu_util || 0, 100, v => Math.round(v) + "%", gpuPods.length ? (b.gpu_util >= 5 ? "computing now" : "loaded but not computing right now") : "—") : ""}
+      </div>
+      ${r.halved ? `<div class="gc-state warn" style="margin-top:8px"><span class="dot"></span>Halved ${esc(age(Math.round(now - r.halved)))} ago while others were waiting (it was ${esc(r.halved_from || "")}). Their running work was not stopped.</div>` : ""}
+      <div class="gc-why"><span class="dim">What it is for:</span> ${esc(r.reason || "")}</div>
+      <div class="gc-foot dim">${lastSeen ? `Last active ${esc(age(Math.round(now - lastSeen.ts)))} ago (${esc(lastSeen.action)})` : "No activity recorded during this grant"}${ssh.length ? ` · ${ssh.filter(e => e.ts >= start).length} SSH sessions since approval` : ""}${idleWarn ? ` · idle warning ${esc(age(Math.round(now - idleWarn.ts)))} ago` : ""}. When it ends, their allowance goes back to ${d.minimum.cpu} cores and ${d.minimum.mem_gi} GiB with no GPU.</div>
+    </div>`;
+  };
+  const timeline = ev.filter(e => e.action !== "connected by SSH").slice(0, 8);
+  return `<div class="chartbox"><h3>Extra compute</h3>${live.length ? live.map(card).join("") : `<p class="note">No extra compute right now. Their allowance is the standard ${d.minimum.cpu} cores and ${d.minimum.mem_gi} GiB${d.quota.gpu ? "" : ", no GPU"}.</p>`}
+    ${past.length ? `<p class="dim" style="font-size:12.5px;margin-top:10px">Earlier: ${past.map(r => `#${r.id} ${r.gpu ? r.gpu + " GPU, " : ""}${r.cpu} cores for ${r.days}d, ended ${esc(day(r.expires || r.decided))}`).join(" · ")}</p>` : ""}
+    ${timeline.length ? `<details class="gc-tl"><summary>Activity (${timeline.length})</summary>${timeline.map(e => `<div><span class="num dim">${esc(stamp(e.ts, true))}</span> ${esc(e.action)}${e.detail ? ` <span class="dim">· ${esc(e.detail)}</span>` : ""}</div>`).join("")}</details>` : ""}</div>`;
+}
+
 // The part of an open profile that follows the live poll (admins only: the pods).
 function renderLive() {
   const el = $("#dLive"), b = openBucket && entity(openBucket);
   if (!el || !b) return;
+  const gEl = $("#dGrant"), gMail = state && state.admin && b.kind !== "node" && !b.cluster ? ((state.emails || {})[b.id] || [])[0] : "";
+  if (gEl) {
+    if (gMail) { loadGrants(gMail); setHTML(gEl, grantData.email === gMail ? grantHtml(b, grantData.d) : ""); tickCountdowns(); }
+    else setHTML(gEl, "");
+  }
   if (!b.pods) { setHTML(el, ""); return; }
   const ownerMail = state && state.admin && b.kind !== "node" && !b.cluster ? ((state.emails || {})[b.id] || [])[0] : "";
   setHTML(el, `<div class="chartbox"><h3>Right now</h3>${ownerMail ? `<p style="margin-top:8px"><button class="btn" data-adminwork="${esc(ownerMail)}">Run or stop this person's work</button> <span class="dim" style="font-size:13px">${esc(ownerMail)}</span></p>` : ""}</div><div class="facts">` +

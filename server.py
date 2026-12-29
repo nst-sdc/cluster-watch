@@ -1882,6 +1882,153 @@ class Provisioner:
             if not self.quota_for(who).get("gpu"):   # no approval left: `ssh gpu.<cluster>` closes until the next one
                 WORK.gpu_ended(who)
         self._reclaim([a for a in accounts if a["status"] == "active"], now)
+        try:
+            self._halve([a for a in accounts if a["status"] == "active"], now)
+        except Exception as e:
+            print("halving unused grants failed: %s: %s" % (type(e).__name__, e), flush=True)
+        try:
+            self._fit_templates(now)
+        except Exception as e:
+            print("fitting halved apps failed: %s: %s" % (type(e).__name__, e), flush=True)
+
+    def _fit_templates(self, now):
+        """After a grant was halved, a container that restarts comes back with what it reserved before, which may no
+        longer fit, and then it cannot start at all. Its CPU reservation is lowered to what is left, so it starts. It is
+        down at that moment anyway, so nothing is interrupted."""
+        if PROVISION != "live":
+            return
+        db = self._open()
+        try:
+            if "halved" not in [c[1] for c in db.execute("PRAGMA table_info(requests)")]:
+                return
+            spaces = [r[0] for r in db.execute("SELECT DISTINCT a.namespace FROM requests q JOIN accounts a ON a.email=q.email "
+                                               "WHERE q.halved IS NOT NULL AND q.expires>?", (now,))]
+        finally:
+            db.close()
+        for ns in spaces:
+            quota = next((q for q in kube_get("/api/v1/namespaces/%s/resourcequotas" % ns)["items"]), None)
+            if not quota:
+                continue
+            room = cpu_q(quota["status"].get("hard", {}).get("requests.cpu")) - cpu_q(quota["status"].get("used", {}).get("requests.cpu"))
+            for rs in kube_get("/apis/apps/v1/namespaces/%s/replicasets" % ns)["items"]:
+                stuck = [c for c in (rs.get("status") or {}).get("conditions", [])
+                         if c.get("type") == "ReplicaFailure" and "exceeded quota" in (c.get("message") or "")]
+                owner = next((o for o in rs["metadata"].get("ownerReferences", []) if o.get("kind") == "Deployment"), None)
+                if not stuck or not owner or room <= 0.05:
+                    continue
+                dep_path = "/apis/apps/v1/namespaces/%s/deployments/%s" % (ns, owner["name"])
+                tmpl = kube_get(dep_path)["spec"]["template"]["spec"]["containers"]
+                want = sum(cpu_q(((c.get("resources") or {}).get("requests") or {}).get("cpu")) for c in tmpl)
+                if not want or want <= room:
+                    continue
+                f, ctrs = room / want, []
+                for c in tmpl:
+                    res = json.loads(json.dumps(c.get("resources") or {}))
+                    if (res.get("requests") or {}).get("cpu"):
+                        res["requests"]["cpu"] = "%dm" % max(50, int(cpu_q(res["requests"]["cpu"]) * f * 1000))
+                    ctrs.append({"name": c["name"], "resources": res})
+                kube_send("PATCH", dep_path, {"spec": {"template": {"spec": {"containers": ctrs}}}}, "application/strategic-merge-patch+json")
+                room = 0
+                print("fitted %s/%s into its halved allowance" % (ns, owner["name"]), flush=True)
+
+    HALVE_MAX_USE = 0.5   # a grant is "not being used" when their peak over the last hours stayed under half of it
+
+    def _halve(self, accounts, now):
+        """While somebody is waiting for space, take back half of extra compute that is not being used.
+
+        A grant qualifies when it was approved at least PRESSURE_IDLE_HOURS ago, has not been halved before, and their
+        peak CPU and memory over those hours stayed under half of it. It becomes half (never below the minimum, and never
+        below what they actually used, with room to spare). A GPU is only taken back when no container of theirs holds
+        one. What their running containers reserve is lowered in place, which Kubernetes does without restarting them,
+        so the freed cores reach whoever is waiting at once. Memory they reserve is left alone: lowering it can kill a
+        process. At most three people per pass, the least-used first."""
+        snap = COLLECTOR.adm_obj
+        if PROVISION != "live" or not (snap.get("cluster") or {}).get("pressure"):
+            return
+        buckets = {b["id"]: b for b in snap.get("buckets", [])}
+        window = PRESSURE_IDLE_HOURS * 3600
+        db = self._open()
+        try:
+            if "halved" not in [c[1] for c in db.execute("PRAGMA table_info(requests)")]:
+                with db:
+                    db.execute("ALTER TABLE requests ADD COLUMN halved INTEGER")
+                    db.execute("ALTER TABLE requests ADD COLUMN halved_from TEXT")
+            by_email = {a["email"]: a for a in accounts}
+            rows = db.execute("SELECT * FROM requests WHERE status='approved' AND expires>? AND decided<=? AND halved IS NULL AND keep_running=0",
+                              (now, now - window)).fetchall()
+            found = []
+            for r in rows:
+                acc = by_email.get(r["email"])
+                if not acc or self.allowance(r["email"]):   # an admin set this person's figure by hand: leave it
+                    continue
+                owner = acc["namespace"][2:]
+                peak_cpu, peak_mem = [max(v or 0 for v in vals) for vals in zip(*(
+                    db.execute("SELECT MAX(cpu_max), MAX(mem_max) FROM %s WHERE bucket=? AND ts>=?" % t, (owner, now - window)).fetchone()
+                    for t in ("minute", "hour")))]
+                gib = peak_mem / 2 ** 30
+                if peak_cpu >= r["cpu"] * self.HALVE_MAX_USE or gib >= r["mem_gi"] * self.HALVE_MAX_USE:
+                    continue   # they are using it
+                found.append((peak_cpu / max(r["cpu"], 0.1), r, acc, peak_cpu, gib))
+        finally:
+            db.close()
+        for _, r, acc, peak_cpu, gib in sorted(found, key=lambda x: x[0])[:3]:
+            b = buckets.get(acc["namespace"][2:]) or {}
+            gpu_running = any(p.get("gpu") and p.get("phase") == "Running" for p in b.get("pods", []))
+            cpu = max(MIN_QUOTA["cpu"], -(-r["cpu"] // 2), round(peak_cpu * 1.5 + 0.5))
+            mem = max(MIN_QUOTA["mem_gi"], -(-r["mem_gi"] // 2), -(-gib * 1.3 // 1),
+                      -(-(b.get("mem_req") or 0) / 2 ** 30 // 1))   # never under the memory their containers already reserve
+            gpu = r["gpu"] if gpu_running else r["gpu"] // 2
+            if (cpu, mem, gpu) == (r["cpu"], r["mem_gi"], r["gpu"]):
+                continue   # half of it would be no less than what they already have
+            before = "%g cores, %g GiB, %d GPU" % (r["cpu"], r["mem_gi"], r["gpu"])
+            db = self._open()
+            with db:
+                db.execute("UPDATE requests SET cpu=?, mem_gi=?, gpu=?, halved=?, halved_from=? WHERE id=?",
+                           (cpu, mem, gpu, int(now), before, r["id"]))
+            db.close()
+            freed = self._shrink_reservations(acc["namespace"], cpu)
+            self.reconcile_one(acc["email"])
+            after = "%g cores, %g GiB, %d GPU" % (cpu, mem, gpu)
+            AUTH.log(acc["email"], "extra compute halved", "request #%d · %s → %s · peak use %.2f cores, %.1f GiB in the last %g hours · others were waiting%s" % (
+                r["id"], before, after, peak_cpu, gib, PRESSURE_IDLE_HOURS, " · frees %.1f reserved cores now" % freed if freed else ""))
+            notify(acc["email"], "Part of your extra %s compute was given to others" % CLUSTER_NAME,
+                   "People are waiting for space on %s, and in the last %g hours your work used at most %.2f cores and %.1f GiB of "
+                   "the %s you were given (request #%d). So it is now %s until it ends on %s.\n\nNothing was stopped: your "
+                   "containers keep running. If you need the full amount again, ask for it on the dashboard and say what for." % (
+                       CLUSTER_NAME, PRESSURE_IDLE_HOURS, peak_cpu, gib, before, r["id"], after,
+                       time.strftime("%d %b %H:%M UTC", time.gmtime(r["expires"]))))
+
+    def _shrink_reservations(self, ns, cpu_total):
+        """Lower the CPU their running containers reserve so it fits cpu_total, in place, keeping each one's limit and
+        never going under twice what it is using now. Returns the cores freed. Memory is not touched."""
+        pods = [p for p in kube_get("/api/v1/namespaces/%s/pods" % ns)["items"] if (p.get("status") or {}).get("phase") == "Running"]
+        use = {}
+        try:
+            for m in kube_get("/apis/metrics.k8s.io/v1beta1/namespaces/%s/pods" % ns)["items"]:
+                for c in m.get("containers", []):
+                    use[(m["metadata"]["name"], c["name"])] = cpu_q(c["usage"].get("cpu"))
+        except Exception:
+            pass
+        ctrs = [(p, c, cpu_q(((c.get("resources") or {}).get("requests") or {}).get("cpu"))) for p in pods for c in p["spec"]["containers"]]
+        have = sum(x[2] for x in ctrs)
+        if have <= cpu_total or not have:
+            return 0.0
+        scale, freed = cpu_total / have, 0.0
+        for p, c, req in ctrs:
+            if not req:
+                continue
+            new = max(0.05, use.get((p["metadata"]["name"], c["name"]), 0) * 2, req * scale)
+            if new >= req - 0.01:
+                continue
+            res = json.loads(json.dumps(c.get("resources") or {}))
+            res.setdefault("requests", {})["cpu"] = "%dm" % int(new * 1000)
+            try:
+                kube_send("PATCH", "/api/v1/namespaces/%s/pods/%s/resize" % (ns, p["metadata"]["name"]),
+                          {"spec": {"containers": [{"name": c["name"], "resources": res}]}}, "application/strategic-merge-patch+json")
+                freed += req - new
+            except Exception as e:
+                print("resize %s/%s failed: %s: %s" % (ns, p["metadata"]["name"], type(e).__name__, e), flush=True)
+        return freed
 
     def _reclaim(self, accounts, now):
         """Stop work nobody is using. Normally that takes days; while someone is waiting for space it
@@ -2113,6 +2260,27 @@ class Provisioner:
                 "minimum": MIN_QUOTA, "limits": MAX_BOOST, "requests": reqs, "admins": admin_list(),
                 "idle": {"warn_days": IDLE_WARN_DAYS, "stop_days": IDLE_STOP_DAYS, "busy_hours": PRESSURE_IDLE_HOURS,
                          "busy_grace": PRESSURE_GRACE_MINUTES}}
+
+    GRANT_EVENTS = ("asked for more", "quota set", "extra compute halved", "idle warning", "stopped idle workloads", "connected by SSH",
+                    "started app", "stopped app", "restarted app", "deployed")
+
+    def grants(self, email):
+        """For an admin opening someone's profile: their recent approved requests (with when each ends) and the events
+        around them, so it is plain whether extra compute is being used, sitting idle or about to run out."""
+        db = self._open()
+        try:
+            reqs = [{k: r[k] for k in r.keys() if k in ("id", "created", "cpu", "mem_gi", "gpu", "days", "reason", "status", "decided_by",
+                                                         "decided", "expires", "urgent", "halved", "halved_from")}
+                    for r in db.execute("SELECT * FROM requests WHERE email=? AND status IN ('approved','ended') ORDER BY decided DESC LIMIT 6", (email,))]
+            since = min([r["decided"] or r["created"] for r in reqs] + [int(time.time()) - 14 * 86400])
+            marks = ",".join("?" * len(self.GRANT_EVENTS))
+            events = [dict(ts=r[0], action=r[1], detail=r[2]) for r in db.execute(
+                "SELECT ts, action, detail FROM audit WHERE email=? AND ts>=? AND action IN (%s) ORDER BY ts DESC LIMIT 400" % marks,
+                (email, since) + self.GRANT_EVENTS)]
+        finally:
+            db.close()
+        return {"now": int(time.time()), "requests": reqs, "events": events, "quota": self.quota_for(email), "minimum": MIN_QUOTA,
+                "gpu_unit_mib": GPU_MEM_MIB, "idle_hours": PRESSURE_IDLE_HOURS}
 
     def overview(self):
         db = self._open()
@@ -4769,6 +4937,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, ("\n".join(lines) + "\n").encode(), "text/csv; charset=utf-8",
                                   extra=(("Content-Disposition", 'attachment; filename="%s-who-is-who.csv"' % CLUSTER_NAME.lower()),))
             self._json(200, dict(AUTH.people(), compute=PROV.overview(), names=AUTH.names(), claims=WORK.claims(), rancher=AUTH.rancher_accounts(), rancher_gate=RANCHER_GATE))
+        elif path == "/api/admin/grants":   # one person's extra compute: what was granted, until when, and what happened since
+            if not admin:
+                return self._json(403, {"error": "admins only"})
+            who_ = urllib.parse.parse_qs(self.path.partition("?")[2]).get("email", [""])[0].strip().lower()
+            if "@" not in who_:
+                return self._json(400, {"error": "bad request"})
+            self._json(200, PROV.grants(who_))
         elif path == "/api/admin/work":
             if not admin:
                 return self._json(403, {"error": "admins only"})

@@ -554,7 +554,12 @@ class Collector:
                                           and c.get("reason") == "Unschedulable" and "Insufficient" in (c.get("message") or "")
                                           for c in status.get("conditions", [])):
                 waiting = "No room on the cluster"
-                b["blocked"] += 1
+                # It counts as someone waiting for space (which shortens idle times and halves unused grants) only when
+                # it could run on any machine and none has room. One pinned to particular machines, by a node selector
+                # or a volume that lives on one machine, is waiting for those machines, not for space on the cluster.
+                msg = " ".join(c.get("message") or "" for c in status.get("conditions", []) if c.get("type") == "PodScheduled")
+                if "node affinity" not in msg and "node selector" not in msg.lower():
+                    b["blocked"] += 1
             if phase == "Running":
                 b["running"] += 1
             elif phase == "Pending":

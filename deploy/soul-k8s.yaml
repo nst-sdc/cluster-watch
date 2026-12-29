@@ -18,6 +18,9 @@ rules:
   - apiGroups: [""]
     resources: ["pods", "nodes", "namespaces", "resourcequotas"]
     verbs: ["get", "list"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]   # to see a container that cannot start because it no longer fits its allowance
+    verbs: ["get", "list"]
   - apiGroups: ["metrics.k8s.io"]
     resources: ["pods", "nodes"]
     verbs: ["get", "list"]

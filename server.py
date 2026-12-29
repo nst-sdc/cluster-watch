@@ -1535,6 +1535,7 @@ class Provisioner:
         self.path = path
         self.lock = threading.Lock()
         self.ask_lock = threading.Lock()
+        self.failed = {}   # email -> (last provisioning error, when it was written down)
         db = self._open()
         db.executescript("""
             CREATE TABLE IF NOT EXISTS accounts(email TEXT PRIMARY KEY, namespace TEXT UNIQUE, status TEXT, created INTEGER,
@@ -1830,9 +1831,17 @@ class Provisioner:
                 self._apply(email, acc["namespace"], q)
                 self._set(email, applied=want)
                 AUTH.log(email, "quota set", "%s · %g cores, %g GiB, %d GPU" % (acc["namespace"], q["cpu"], q["mem_gi"], q["gpu"]))
+            self.failed.pop(email, None)
         except Exception as e:
-            print("provision %s failed: %s: %s" % (email, type(e).__name__, e), flush=True)
-            AUTH.log(email, "provisioning failed", str(e)[:150])
+            # This runs on every pass, so a lasting problem (a namespace made by hand under their name, say) would be
+            # written thousands of times a day and push everything else out of the access log. Write it when it first
+            # happens or changes, and again once a day while it lasts.
+            msg, now = "%s: %s" % (type(e).__name__, e), time.time()
+            last = self.failed.get(email)
+            if not last or last[0] != msg or now - last[1] > 86400:
+                self.failed[email] = (msg, now)
+                print("provision %s failed: %s" % (email, msg), flush=True)
+                AUTH.log(email, "provisioning failed", str(e)[:150])
 
     def _set(self, email, **cols):
         db = self._open()

@@ -2261,7 +2261,7 @@ class Provisioner:
                 "idle": {"warn_days": IDLE_WARN_DAYS, "stop_days": IDLE_STOP_DAYS, "busy_hours": PRESSURE_IDLE_HOURS,
                          "busy_grace": PRESSURE_GRACE_MINUTES}}
 
-    GRANT_EVENTS = ("asked for more", "quota set", "idle warning", "stopped idle workloads", "connected by SSH",
+    GRANT_EVENTS = ("asked for more", "quota set", "extra compute halved", "idle warning", "stopped idle workloads", "connected by SSH",
                     "started app", "stopped app", "restarted app", "deployed")
 
     def grants(self, email):
@@ -2269,8 +2269,9 @@ class Provisioner:
         around them, so it is plain whether extra compute is being used, sitting idle or about to run out."""
         db = self._open()
         try:
-            reqs = [dict(r) for r in db.execute("SELECT id, created, cpu, mem_gi, gpu, days, reason, status, decided_by, decided, expires, urgent "
-                                                "FROM requests WHERE email=? AND status IN ('approved','ended') ORDER BY decided DESC LIMIT 6", (email,))]
+            reqs = [{k: r[k] for k in r.keys() if k in ("id", "created", "cpu", "mem_gi", "gpu", "days", "reason", "status", "decided_by",
+                                                         "decided", "expires", "urgent", "halved", "halved_from")}
+                    for r in db.execute("SELECT * FROM requests WHERE email=? AND status IN ('approved','ended') ORDER BY decided DESC LIMIT 6", (email,))]
             since = min([r["decided"] or r["created"] for r in reqs] + [int(time.time()) - 14 * 86400])
             marks = ",".join("?" * len(self.GRANT_EVENTS))
             events = [dict(ts=r[0], action=r[1], detail=r[2]) for r in db.execute(

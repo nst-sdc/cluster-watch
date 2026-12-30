@@ -828,6 +828,7 @@ function grantHtml(b, d) {
         ${r.gpu ? meter("GPU busy", b.gpu_util || 0, 100, v => Math.round(v) + "%", gpuPods.length ? (b.gpu_util >= 5 ? "computing now" : "loaded but not computing right now") : "—") : ""}
       </div>
       ${r.halved ? `<div class="gc-state warn" style="margin-top:8px"><span class="dot"></span>Halved ${esc(age(Math.round(now - r.halved)))} ago while others were waiting (it was ${esc(r.halved_from || "")}). Their running work was not stopped.</div>` : ""}
+      ${r.given_back && !r.halved ? `<div class="gc-state ok" style="margin-top:8px"><span class="dot"></span>Given back in full ${esc(age(Math.round(now - r.given_back)))} ago: their work needed it and there was room. ${now - r.given_back < (d.idle_hours || 6) * 3600 ? `It will not be halved again before ${esc(new Date((r.given_back + (d.idle_hours || 6) * 3600) * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"}))}.` : ""}</div>` : ""}
       <div class="gc-why"><span class="dim">What it is for:</span> ${esc(r.reason || "")}</div>
       <div class="gc-foot dim">${lastSeen ? `Last active ${esc(age(Math.round(now - lastSeen.ts)))} ago (${esc(lastSeen.action)})` : "No activity recorded during this grant"}${ssh.length ? ` · ${ssh.filter(e => e.ts >= start).length} SSH sessions since approval` : ""}${idleWarn ? ` · idle warning ${esc(age(Math.round(now - idleWarn.ts)))} ago` : ""}. When it ends, their allowance goes back to ${d.minimum.cpu} cores and ${d.minimum.mem_gi} GiB with no GPU.</div>
     </div>`;

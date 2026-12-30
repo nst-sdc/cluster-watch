@@ -1892,6 +1892,10 @@ class Provisioner:
         except Exception as e:
             print("halving unused grants failed: %s: %s" % (type(e).__name__, e), flush=True)
         try:
+            self._give_back([a for a in accounts if a["status"] == "active"], now)
+        except Exception as e:
+            print("giving back halved grants failed: %s: %s" % (type(e).__name__, e), flush=True)
+        try:
             self._fit_templates(now)
         except Exception as e:
             print("fitting halved apps failed: %s: %s" % (type(e).__name__, e), flush=True)
@@ -1954,13 +1958,10 @@ class Provisioner:
         window = PRESSURE_IDLE_HOURS * 3600
         db = self._open()
         try:
-            if "halved" not in [c[1] for c in db.execute("PRAGMA table_info(requests)")]:
-                with db:
-                    db.execute("ALTER TABLE requests ADD COLUMN halved INTEGER")
-                    db.execute("ALTER TABLE requests ADD COLUMN halved_from TEXT")
             by_email = {a["email"]: a for a in accounts}
-            rows = db.execute("SELECT * FROM requests WHERE status='approved' AND expires>? AND decided<=? AND halved IS NULL AND keep_running=0",
-                              (now, now - window)).fetchall()
+            self._grant_columns(db)
+            rows = db.execute("SELECT * FROM requests WHERE status='approved' AND expires>? AND decided<=? AND halved IS NULL AND keep_running=0 "
+                              "AND (given_back IS NULL OR given_back<=?)", (now, now - window, now - window)).fetchall()
             found = []
             for r in rows:
                 acc = by_email.get(r["email"])
@@ -2002,6 +2003,72 @@ class Provisioner:
                    "containers keep running. If you need the full amount again, ask for it on the dashboard and say what for." % (
                        CLUSTER_NAME, PRESSURE_IDLE_HOURS, peak_cpu, gib, before, r["id"], after,
                        time.strftime("%d %b %H:%M UTC", time.gmtime(r["expires"]))))
+
+    GIVE_BACK_USE = 0.8      # a halved grant goes back to full when they use more than this share of it ...
+    GIVE_BACK_MINUTES = 15   # ... in every minute of the last this-many minutes, and nobody is waiting
+
+    @staticmethod
+    def _grant_columns(db):
+        cols = [c[1] for c in db.execute("PRAGMA table_info(requests)")]
+        with db:
+            for name, kind in (("halved", "INTEGER"), ("halved_from", "TEXT"), ("given_back", "INTEGER")):
+                if name not in cols:
+                    db.execute("ALTER TABLE requests ADD COLUMN %s %s" % (name, kind))
+
+    def _give_back(self, accounts, now):
+        """Undo a halving when the person needs the compute again and there is room for it.
+
+        A halved grant goes back to what was approved (until the same end date) when nobody is waiting for space, their
+        CPU or memory use stayed above GIVE_BACK_USE of the halved size in every minute of the last GIVE_BACK_MINUTES,
+        and the cluster can take the cores it adds back without going over CAPACITY_LIMIT. It is then not halved again
+        for PRESSURE_IDLE_HOURS. At most three people per pass, the busiest first."""
+        snap = COLLECTOR.adm_obj
+        c = snap.get("cluster") or {}
+        if PROVISION != "live" or not c or c.get("pressure"):
+            return
+        spare = c["cpu_cap"] * CAPACITY_LIMIT - c["cpu_req"]
+        by_email = {a["email"]: a for a in accounts}
+        since = now - self.GIVE_BACK_MINUTES * 60
+        db = self._open()
+        try:
+            self._grant_columns(db)
+            rows = db.execute("SELECT * FROM requests WHERE status='approved' AND expires>? AND halved IS NOT NULL "
+                              "AND halved_from IS NOT NULL", (now,)).fetchall()
+            found = []
+            for r in rows:
+                acc = by_email.get(r["email"])
+                m = re.match(r"([\d.]+) cores, ([\d.]+) GiB, (\d+) GPU", r["halved_from"] or "")
+                if not acc or not m:
+                    continue
+                mins = db.execute("SELECT cpu, mem FROM minute WHERE bucket=? AND ts>=?", (acc["namespace"][2:], since)).fetchall()
+                if len(mins) < self.GIVE_BACK_MINUTES * 2 // 3:   # too few readings to call it steady
+                    continue
+                cpu_share = min(x[0] or 0 for x in mins) / max(r["cpu"], 0.1)
+                mem_share = min(x[1] or 0 for x in mins) / 2 ** 30 / max(r["mem_gi"], 0.1)
+                busy = max(cpu_share, mem_share)
+                if busy > self.GIVE_BACK_USE:
+                    found.append((busy, r, acc, tuple(float(v) for v in m.groups()), cpu_share, mem_share))
+        finally:
+            db.close()
+        for busy, r, acc, (cpu, mem, gpu), cpu_share, mem_share in sorted(found, key=lambda x: -x[0])[:3]:
+            add = max(0.0, cpu - r["cpu"])
+            if add > spare:
+                continue   # no room for it yet; try again next pass
+            spare -= add
+            before = "%g cores, %g GiB, %d GPU" % (r["cpu"], r["mem_gi"], r["gpu"])
+            db = self._open()
+            with db:
+                db.execute("UPDATE requests SET cpu=?, mem_gi=?, gpu=?, halved=NULL, halved_from=NULL, given_back=? WHERE id=?",
+                           (cpu, mem, int(gpu), int(now), r["id"]))
+            db.close()
+            self.reconcile_one(acc["email"])
+            after = r["halved_from"]
+            AUTH.log(acc["email"], "extra compute given back", "request #%d · %s → %s · using %d%% of CPU, %d%% of memory for %d min · room on the cluster" % (
+                r["id"], before, after, cpu_share * 100, mem_share * 100, self.GIVE_BACK_MINUTES))
+            notify(acc["email"], "Your full extra %s compute is back" % CLUSTER_NAME,
+                   "Your work has been using most of the halved allowance on %s, and there is room again, so request #%d is "
+                   "back to %s until it ends on %s. Nothing was restarted." % (
+                       CLUSTER_NAME, r["id"], after, time.strftime("%d %b %H:%M UTC", time.gmtime(r["expires"]))))
 
     def _shrink_reservations(self, ns, cpu_total):
         """Lower the CPU their running containers reserve so it fits cpu_total, in place, keeping each one's limit and
@@ -2266,7 +2333,7 @@ class Provisioner:
                 "idle": {"warn_days": IDLE_WARN_DAYS, "stop_days": IDLE_STOP_DAYS, "busy_hours": PRESSURE_IDLE_HOURS,
                          "busy_grace": PRESSURE_GRACE_MINUTES}}
 
-    GRANT_EVENTS = ("asked for more", "quota set", "extra compute halved", "idle warning", "stopped idle workloads", "connected by SSH",
+    GRANT_EVENTS = ("asked for more", "quota set", "extra compute halved", "extra compute given back", "idle warning", "stopped idle workloads", "connected by SSH",
                     "started app", "stopped app", "restarted app", "deployed")
 
     def grants(self, email):
@@ -2275,7 +2342,7 @@ class Provisioner:
         db = self._open()
         try:
             reqs = [{k: r[k] for k in r.keys() if k in ("id", "created", "cpu", "mem_gi", "gpu", "days", "reason", "status", "decided_by",
-                                                         "decided", "expires", "urgent", "halved", "halved_from")}
+                                                         "decided", "expires", "urgent", "halved", "halved_from", "given_back")}
                     for r in db.execute("SELECT * FROM requests WHERE email=? AND status IN ('approved','ended') ORDER BY decided DESC LIMIT 6", (email,))]
             since = min([r["decided"] or r["created"] for r in reqs] + [int(time.time()) - 14 * 86400])
             marks = ",".join("?" * len(self.GRANT_EVENTS))
